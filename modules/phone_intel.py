@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS
 
 # E.164-ish: optional +, country code, subscriber digits
@@ -38,7 +39,7 @@ class PhoneIntel:
     """Basic phone number OSINT without paid APIs."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(DEFAULT_HEADERS)
 
     def analyze(self, raw: str) -> Dict[str, Any]:

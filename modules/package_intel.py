@@ -7,8 +7,8 @@ from typing import Any, Dict, List
 from urllib.parse import quote
 
 import requests
+from modules.http_util import SafeSession, rotate_headers
 
-from modules.http_util import pace, rotate_headers
 
 _QUERY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-@/]{0,80}$")
 
@@ -17,14 +17,15 @@ class PackageIntel:
     """Search public package registries for a name, user, or org slug."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(rotate_headers())
 
     def search(self, query: str, limit: int = 8) -> Dict[str, Any]:
         q = (query or "").strip()
-        # domain → slug
+        # domain → slug (a package sharing the name says nothing about who owns the domain)
+        from_domain = False
         if "." in q and "/" not in q and "@" not in q and " " not in q:
-            q = q.split(".")[0]
+            q, from_domain = q.split(".")[0], True
         q = q.lstrip("@")
         if not q or not _QUERY_RE.match(q) or ".." in q:
             return {"error": "Invalid package/user query", "query": query}
@@ -68,6 +69,8 @@ class PackageIntel:
                 else:
                     it["confidence"] = "low"
                     it["relevance"] = 20
+                if from_domain:
+                    it["confidence"] = "medium" if name == ql else "low"
                 scored.append(it)
             scored.sort(key=lambda x: -int(x.get("relevance") or 0))
             # Drop very weak fuzzy noise unless nothing better
@@ -83,7 +86,6 @@ class PackageIntel:
     def _npm(self, q: str, limit: int) -> List[Dict[str, Any]]:
         hits: List[Dict[str, Any]] = []
         try:
-            pace()
             r = self.session.get(
                 "https://registry.npmjs.org/-/v1/search",
                 params={"text": q, "size": limit},
@@ -107,9 +109,8 @@ class PackageIntel:
 
     def _pypi(self, q: str, limit: int) -> List[Dict[str, Any]]:
         hits: List[Dict[str, Any]] = []
-        # Direct package lookup first
+        # Exact name only: PyPI has no search API and its search page blocks bots
         try:
-            pace()
             r = self.session.get(
                 f"https://pypi.org/pypi/{quote(q, safe='')}/json",
                 headers=rotate_headers({"Accept": "application/json"}),
@@ -128,37 +129,11 @@ class PackageIntel:
                 return hits
         except (requests.RequestException, ValueError, TypeError):
             pass
-        # Fallback: XML-RPC-less simple search via warehouse JSON (limited)
-        try:
-            pace()
-            r = self.session.get(
-                "https://pypi.org/search/",
-                params={"q": q},
-                headers=rotate_headers(),
-                timeout=12,
-            )
-            if r.status_code == 200:
-                # Parse package links lightly without HTML parser dep
-                names = re.findall(r'/project/([A-Za-z0-9._\-]+)/', r.text or "")
-                seen = []
-                for n in names:
-                    if n not in seen:
-                        seen.append(n)
-                    if len(seen) >= limit:
-                        break
-                for n in seen:
-                    hits.append({
-                        "name": n,
-                        "url": f"https://pypi.org/project/{n}/",
-                    })
-        except (requests.RequestException, ValueError, TypeError):
-            pass
         return hits
 
     def _crates(self, q: str, limit: int) -> List[Dict[str, Any]]:
         hits: List[Dict[str, Any]] = []
         try:
-            pace()
             r = self.session.get(
                 "https://crates.io/api/v1/crates",
                 params={"q": q, "per_page": limit},
@@ -185,7 +160,6 @@ class PackageIntel:
     def _rubygems(self, q: str, limit: int) -> List[Dict[str, Any]]:
         hits: List[Dict[str, Any]] = []
         try:
-            pace()
             r = self.session.get(
                 "https://rubygems.org/api/v1/search.json",
                 params={"query": q},
@@ -208,7 +182,6 @@ class PackageIntel:
     def _dockerhub(self, q: str, limit: int) -> List[Dict[str, Any]]:
         hits: List[Dict[str, Any]] = []
         try:
-            pace()
             r = self.session.get(
                 "https://hub.docker.com/v2/search/repositories/",
                 params={"query": q, "page_size": limit},

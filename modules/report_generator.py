@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 import html as html_lib
 import json
 
 from modules.result_quality import (
-    CONF_CONFIRMED,
-    CONF_HIGH,
     CONF_MEDIUM,
     annotate_results,
     confidence_badge,
@@ -49,7 +47,7 @@ SECTION_ORDER = [
     "social", "github", "perms", "person", "emails", "email_accounts",
     "company", "company_biz", "employees", "packages", "phone", "pastes",
     "ioc", "crypto", "dark_web", "onion_dirs", "tor_health", "meta",
-    "image_pivots", "graph", "plugin",
+    "image_pivots", "graph", "plugin", "source_health",
 ]
 
 SECTION_TITLES = {
@@ -92,6 +90,7 @@ SECTION_TITLES = {
     "meta": "EXIF / METADATA",
     "graph": "INVESTIGATION GRAPH",
     "plugin": "PLUGIN",
+    "source_health": "SOURCES THAT FAILED OR BLOCKED US",
 }
 
 
@@ -513,11 +512,11 @@ class ReportGenerator:
         if data.get("company"):
             lines.append(f"Company: {data['company']}")
         lines.append(f"Hit count: {data.get('hit_count', 0)}")
-        for oc in (data.get("opencorporates") or [])[:15]:
+        for lei in (data.get("gleif") or [])[:15]:
             lines.append(
-                f"  [OC] {oc.get('name')} | {oc.get('jurisdiction')} | "
-                f"{oc.get('company_number')} | {oc.get('current_status')} | "
-                f"{oc.get('opencorporates_url') or ''}"
+                f"  {confidence_badge(lei.get('confidence'))} [LEI] {lei.get('name')} | "
+                f"{lei.get('jurisdiction')} | {lei.get('company_number')} | "
+                f"{lei.get('current_status')} | {lei.get('gleif_url') or ''}"
             )
         for sec in (data.get("sec_edgar") or [])[:15]:
             conf = confidence_badge(sec.get("confidence")) if sec.get("confidence") else ""
@@ -537,6 +536,8 @@ class ReportGenerator:
         lines: List[str] = []
         ports = data.get("open_ports") or []
         lines.append(f"Open ports: {len(ports)}")
+        if data.get("note"):
+            lines.append(f"Note: {data['note']}")
         services = data.get("services") or {}
         for port in ports:
             svc = services.get(port) or services.get(str(port)) or "Unknown"
@@ -851,7 +852,7 @@ class ReportGenerator:
     def _linkify(escaped: str) -> str:
         import re
         return re.sub(
-            r"(https?://[^\s&lt;]+)",
+            r"(https?://(?:&amp;|[^\s&])+)",
             r"<a class='url' href='\1' target='_blank' rel='noopener'>\1</a>",
             escaped,
         )
@@ -950,6 +951,9 @@ class ReportGenerator:
         print("\n" + "=" * 60)
         print("SCAN SUMMARY")
         print("=" * 60)
+        failed = (results.get("results", {}).get("source_health") or {}).get("failed")
+        if failed:
+            print(f"NOT CHECKED ({len(failed)} sources failed): {'; '.join(failed[:8])}")
         print(f"Target: {results.get('target', 'Unknown')}")
         print(f"Type: {results.get('scan_type', 'Unknown')}")
         self._ensure_findings(results)

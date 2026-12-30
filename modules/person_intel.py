@@ -7,8 +7,8 @@ from typing import Any, Dict, List
 from urllib.parse import quote, quote_plus
 
 import requests
+from modules.http_util import SafeSession, rotate_headers
 
-from modules.http_util import pace, rotate_headers
 
 _NAME_RE = re.compile(r"^[\w\s.\-']{2,80}$", re.UNICODE)
 _STOP = {"jr", "sr", "ii", "iii", "iv", "md", "phd", "dr", "mr", "mrs", "ms"}
@@ -18,7 +18,7 @@ class PersonIntel:
     """Build person-centric OSINT seeds and public people-search pivots."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(rotate_headers())
 
     def analyze(self, name: str) -> Dict[str, Any]:
@@ -88,7 +88,6 @@ class PersonIntel:
     def _github_users(self, name: str, limit: int = 8) -> List[Dict[str, Any]]:
         hits: List[Dict[str, Any]] = []
         try:
-            pace()
             r = self.session.get(
                 "https://api.github.com/search/users",
                 params={"q": f"{name} in:fullname", "per_page": limit},

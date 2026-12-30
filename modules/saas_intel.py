@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 import requests
 
-from modules.http_util import pace, rotate_headers
+from modules.http_util import SafeSession, rotate_headers
 from modules.net_util import is_safe_host
 
 _DOMAIN_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$", re.I)
@@ -21,7 +21,7 @@ class SaaSIntel:
     """Probe public SaaS/IdP endpoints that hint at tenant ownership."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession(probe=True)
         self.session.headers.update(rotate_headers())
 
     def discover(self, domain: str) -> Dict[str, Any]:
@@ -71,7 +71,7 @@ class SaaSIntel:
             "note": "Only medium/high confidence tenants listed under found. Confirm via DNS MX/TXT.",
             "pivots": [
                 {"name": "Azure AD login", "url": f"https://login.microsoftonline.com/{quote(domain)}"},
-                {"name": "Google Workspace", "url": f"https://admin.google.com/"},
+                {"name": "Google Workspace", "url": "https://admin.google.com/"},
                 {"name": "MX / SPF (manual)", "url": f"https://mxtoolbox.com/SuperTool.aspx?action=mx%3a{quote(domain)}"},
             ],
         }
@@ -85,7 +85,6 @@ class SaaSIntel:
         return d
 
     def _azure_realm(self, domain: str) -> Optional[Dict[str, Any]]:
-        pace()
         url = (
             "https://login.microsoftonline.com/getuserrealm.srf"
             f"?login=user@{quote(domain)}&xml=1"
@@ -114,7 +113,6 @@ class SaaSIntel:
         }
 
     def _azure_oidc(self, domain: str) -> Optional[Dict[str, Any]]:
-        pace()
         url = f"https://login.microsoftonline.com/{quote(domain)}/.well-known/openid-configuration"
         r = self.session.get(url, headers=rotate_headers({"Accept": "application/json"}), timeout=12)
         if r.status_code == 200:
@@ -144,7 +142,6 @@ class SaaSIntel:
         }
 
     def _google_workspace(self, domain: str) -> Optional[Dict[str, Any]]:
-        pace()
         # Public endpoint is noisy — only treat as found on clear positive markers
         url = f"https://www.google.com/a/{quote(domain)}/ServiceLogin"
         r = self.session.get(url, headers=rotate_headers(), timeout=12, allow_redirects=False)
@@ -196,7 +193,6 @@ class SaaSIntel:
         host = url.split("/")[2] if "://" in url else ""
         if not is_safe_host(host):
             return None
-        pace()
         body = ""
         final_url = url
         try:

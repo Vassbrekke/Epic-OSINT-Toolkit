@@ -7,8 +7,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+from modules.http_util import SafeSession, rotate_headers
 
-from modules.http_util import pace, rotate_headers
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 
@@ -57,7 +57,7 @@ class EmailAccountsIntel:
     """Probe whether an email appears registered on public services."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(rotate_headers())
 
     def check(self, email: str, threads: int = 8) -> Dict[str, Any]:
@@ -70,7 +70,6 @@ class EmailAccountsIntel:
         results: List[Dict[str, Any]] = []
 
         def probe(name: str) -> Dict[str, Any]:
-            pace()
             try:
                 if name == "gravatar":
                     url = f"https://en.gravatar.com/{ghash}.json"

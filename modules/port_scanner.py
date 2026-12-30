@@ -1,10 +1,10 @@
 """Port Scanner Module - Port scanning and service detection"""
 
+import errno
 import socket
 import subprocess
 from typing import Dict, List, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import time
 
 
 class PortScanner:
@@ -59,13 +59,15 @@ class PortScanner:
         
         # Scan ports
         open_ports = []
+        answered = False
         with ThreadPoolExecutor(max_workers=threads) as executor:
             futures = {executor.submit(self._scan_port, target, port, timeout): port for port in port_list}
             
             for future in as_completed(futures):
                 port = futures[future]
                 try:
-                    is_open, banner = future.result()
+                    is_open, banner, replied = future.result()
+                    answered = answered or replied
                     if is_open:
                         open_ports.append(port)
                         if banner:
@@ -78,6 +80,8 @@ class PortScanner:
                     pass
         
         results['open_ports'] = sorted(open_ports)
+        if not answered:
+            results['note'] = 'No port answered: host down, firewalled, or blocked from this network'
         
         # Add service info for open ports
         for port in results['open_ports']:
@@ -87,8 +91,8 @@ class PortScanner:
         
         return results
     
-    def _scan_port(self, target: str, port: int, timeout: float) -> Tuple[bool, Optional[str]]:
-        """Scan a single port"""
+    def _scan_port(self, target: str, port: int, timeout: float) -> Tuple[bool, Optional[str], bool]:
+        """Return (open, banner, replied); a refused connection still counts as a reply."""
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(timeout)
@@ -98,10 +102,10 @@ class PortScanner:
             if result == 0:
                 # Try to grab banner
                 banner = self._grab_banner(target, port, timeout)
-                return True, banner
-            return False, None
-        except:
-            return False, None
+                return True, banner, True
+            return False, None, result == errno.ECONNREFUSED
+        except OSError:
+            return False, None, False
     
     def _grab_banner(self, target: str, port: int, timeout: float) -> Optional[str]:
         """Grab service banner"""

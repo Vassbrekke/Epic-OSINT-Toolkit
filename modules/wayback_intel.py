@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import requests
 
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS
 
 
@@ -16,7 +17,7 @@ class WaybackIntel:
     CDX = "https://web.archive.org/cdx/search/cdx"
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(DEFAULT_HEADERS)
 
     def hunt(self, domain: str, limit: int = 200, interesting_only: bool = True) -> Dict[str, Any]:

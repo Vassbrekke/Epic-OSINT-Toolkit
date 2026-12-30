@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
-from modules.http_util import pace, rotate_headers
+from modules.http_util import SafeSession, rotate_headers
 from modules.net_util import is_safe_url
 
 _PATTERNS = {
@@ -33,7 +33,7 @@ class JSSecretsIntel:
     """Fetch page + linked JS and extract secrets / API paths."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(rotate_headers())
 
     def mine(self, url: str, max_scripts: int = 15) -> Dict[str, Any]:
@@ -47,7 +47,6 @@ class JSSecretsIntel:
         pages = []
 
         try:
-            pace()
             r = self.session.get(url, headers=rotate_headers(), timeout=15)
             pages.append(url)
             self._scan(r.text or "", findings)
@@ -59,7 +58,6 @@ class JSSecretsIntel:
                     srcs.append(src)
             for src in srcs[:max_scripts]:
                 try:
-                    pace()
                     sr = self.session.get(src, headers=rotate_headers(), timeout=12)
                     scripts_checked.append(src)
                     if sr.status_code == 200:

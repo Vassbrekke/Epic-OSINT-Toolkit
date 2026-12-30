@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import requests
 
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS
 
 _SECRET_RE = re.compile(
@@ -19,7 +20,7 @@ class PasteIntel:
     """Hunt for leaked credentials / pastes mentioning a target."""
 
     def __init__(self, github_token: Optional[str] = None):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(DEFAULT_HEADERS)
         if github_token:
             self.session.headers["Authorization"] = f"Bearer {github_token}"

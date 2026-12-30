@@ -5,11 +5,14 @@ A powerful CLI-based OSINT tool combining multiple intelligence gathering techni
 """
 
 import argparse
+import os
 import sys
 import json
-from datetime import datetime
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Callable, Dict, List, Optional, Any, Tuple
 
 from modules.domain_intel import DomainIntel
 from modules.social_intel import SocialIntel
@@ -51,30 +54,45 @@ from modules.typosquat_intel import TyposquatIntel
 from modules.package_intel import PackageIntel
 from modules.person_intel import PersonIntel
 from modules.plugins_loader import PluginLoader
-from modules.http_util import set_rate_limit
+from modules.http_util import bare_host, drain_failures, set_passive_target, set_rate_limit
 from modules.result_quality import annotate_results
+
+# API key → environment variable. Prefer these: flags leak into `ps` and shell history.
+KEY_ENV = {
+    "github_token": "GITHUB_TOKEN",
+    "shodan_key": "SHODAN_API_KEY",
+    "censys_id": "CENSYS_API_ID",
+    "censys_secret": "CENSYS_API_SECRET",
+    "vt_key": "VT_API_KEY",
+    "otx_key": "OTX_API_KEY",
+    "etherscan_key": "ETHERSCAN_API_KEY",
+    "hibp_api_key": "HIBP_API_KEY",
+}
+
+
+def utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
 
 class OSINTToolkit:
     """Main OSINT Toolkit class"""
     
-    def __init__(self, output_dir: str = "reports", github_token: Optional[str] = None,
-                 shodan_key: Optional[str] = None, censys_id: Optional[str] = None,
-                 censys_secret: Optional[str] = None, vt_key: Optional[str] = None,
-                 otx_key: Optional[str] = None, etherscan_key: Optional[str] = None,
-                 rate_limit: float = 0.0):
+    def __init__(self, output_dir: str = "reports", rate_limit: float = 0.0, passive: bool = False,
+                 keys: Optional[Dict[str, Optional[str]]] = None):
         self.output_dir = Path(output_dir)
-        self.output_dir.mkdir(exist_ok=True)
-        self.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.results = {}
-        self.github_token = github_token
+        # Reports hold personal data: a directory we create is readable by the owner only
+        self.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.timestamp = utc_stamp()
+        self.passive = passive
+        self.keys = {k: (keys or {}).get(k) or os.getenv(env) or None for k, env in KEY_ENV.items()}
+        github_token = self.keys["github_token"]
         if rate_limit and rate_limit > 0:
             set_rate_limit(rate_limit)
         
         # Initialize modules
         self.domain_intel = DomainIntel()
         self.social_intel = SocialIntel()
-        self.github_intel = GitHubIntel()
+        self.github_intel = GitHubIntel(token=github_token)
         self.web_crawler = WebCrawler()
         self.email_intel = EmailIntel(github_token=github_token)
         self.url_hunter = URLHunter()
@@ -85,7 +103,8 @@ class OSINTToolkit:
         self.wayback_intel = WaybackIntel()
         self.phone_intel = PhoneIntel()
         self.paste_intel = PasteIntel(github_token=github_token)
-        self.host_intel = HostIntel(shodan_key=shodan_key, censys_id=censys_id, censys_secret=censys_secret)
+        self.host_intel = HostIntel(shodan_key=self.keys["shodan_key"], censys_id=self.keys["censys_id"],
+                                    censys_secret=self.keys["censys_secret"])
         self.dork_intel = DorkIntel()
         self.asn_intel = ASNIntel()
         self.bucket_intel = BucketIntel()
@@ -101,9 +120,9 @@ class OSINTToolkit:
         self.image_pivot = ImagePivotIntel()
         self.passive_dns = PassiveDNSIntel()
         self.abuse_intel = AbuseIntel()
-        self.ioc_intel = IOCIntel(vt_key=vt_key, otx_key=otx_key)
+        self.ioc_intel = IOCIntel(vt_key=self.keys["vt_key"], otx_key=self.keys["otx_key"])
         self.screenshot_intel = ScreenshotIntel()
-        self.crypto_intel = CryptoIntel(etherscan_key=etherscan_key)
+        self.crypto_intel = CryptoIntel(etherscan_key=self.keys["etherscan_key"])
         self.company_biz = CompanyIntel()
         self.saas_intel = SaaSIntel()
         self.typosquat_intel = TyposquatIntel()
@@ -135,7 +154,8 @@ class OSINTToolkit:
         
         if options.get('subdomains', True):
             print("  [*] Discovering subdomains...")
-            results['subdomains'] = self.domain_intel.discover_subdomains(domain)
+            results['subdomains'] = self.domain_intel.discover_subdomains(
+                domain, brute=options.get('brute', True))
         
         if options.get('whois', True):
             print("  [*] Gathering WHOIS information...")
@@ -353,6 +373,8 @@ class OSINTToolkit:
             results['open_ports'] = scan_results.get('open_ports', [])
             results['services'] = scan_results.get('services', {})
             results['banners'] = scan_results.get('banners', {})
+            if scan_results.get('note'):
+                results['note'] = scan_results['note']
         
         return results
     
@@ -366,17 +388,16 @@ class OSINTToolkit:
             'sources': {}
         }
         
-        if options.get('discover', True):
+        if options.get('discover', True) or options.get('sources', True):
             print("  [*] Discovering email addresses...")
-            results['emails'] = self.email_intel.discover(domain)
+            results['sources'] = self.email_intel.find_sources(domain)
+            results['emails'] = self.email_intel.discover(domain, results['sources'])
+            results['pattern_guesses'] = self.email_intel.guesses(domain)
         
         if options.get('verify', True):
             print("  [*] Verifying email addresses...")
-            results['verified'] = self.email_intel.verify(results['emails'])
-        
-        if options.get('sources', True):
-            print("  [*] Finding email sources...")
-            results['sources'] = self.email_intel.find_sources(domain)
+            results['verified'] = self.email_intel.verify(
+                results['emails'] + results.get('pattern_guesses', []))
         
         return results
     
@@ -399,12 +420,16 @@ class OSINTToolkit:
         
         if options.get('check_leaks', True):
             print("  [*] Checking for leaked credentials...")
-            # This is already done in analyze_company, but we can add more checks
             api_key = options.get('hibp_api_key')
-            for employee in results['employees']:
+            if not api_key:
+                results['leak_check'] = 'Not checked: set HIBP_API_KEY'
+            for employee in results['employees'] if api_key else []:
                 email = employee.get('email')
                 if email:
                     leak_check = self.employee_intel.check_leaked_credentials(email, api_key)
+                    if leak_check.get('error'):
+                        results['leak_check'] = f"Incomplete: {leak_check['error']}"
+                        break
                     if leak_check.get('breached'):
                         results['leaked_credentials'].append({
                             'employee': employee.get('name'),
@@ -581,217 +606,190 @@ class OSINTToolkit:
         print(f"\n[+] Auto-detected type: {detected}")
         return self.run_full_scan(target, detected)
     
+    def _run_steps(self, results: Dict, *steps: Tuple[str, Callable[[], Any]]) -> None:
+        """Run independent modules concurrently. A failed module is reported, never hidden."""
+        def run(step):
+            name, fn = step
+            started = time.monotonic()
+            try:
+                data = fn()
+                print(f"  [+] {name} done ({time.monotonic() - started:.0f}s)")
+            except Exception as exc:
+                print(f"  [!] {name} failed: {exc}")
+                data = {'error': f"{type(exc).__name__}: {exc}"}
+            return name, data
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results.update(pool.map(run, steps))
+
     def run_full_scan(self, target: str, scan_type: str = "domain") -> Dict:
-        """Run a full comprehensive scan"""
+        """Run every module that applies to the target type."""
+        if self.passive and scan_type not in ("domain", "ip"):
+            raise ValueError(f"Passive mode supports domain and ip targets, not {scan_type}")
+        if self.passive:
+            target = bare_host(target)
+        self.timestamp = utc_stamp()
         print(f"\n{'='*60}")
-        print(f"  EPIC OSINT TOOLKIT - Full Scan")
+        print(f"  EPIC OSINT TOOLKIT - Full Scan{' (passive)' if self.passive else ''}")
         print(f"  Target: {target}")
         print(f"  Type: {scan_type}")
-        print(f"  Timestamp: {self.timestamp}")
+        print(f"  Timestamp: {self.timestamp} UTC")
         print(f"{'='*60}\n")
-        
+
+        out: Dict[str, Any] = {}
         all_results = {
             'target': target,
             'scan_type': scan_type,
             'timestamp': self.timestamp,
-            'results': {}
+            'passive': self.passive,
+            'results': out,
         }
-        
-        if scan_type == "domain":
-            all_results['results']['domain'] = self.gather_domain_intel(target, {
-                'dns': True, 'subdomains': True, 'whois': True, 'ssl': True
-            })
-            try:
-                url = f"https://{target}" if not target.startswith('http') else target
-                all_results['results']['website'] = self.crawl_website(url, {
-                    'crawl': True, 'directories': True, 'tech': True, 'extract': True
-                })
-            except Exception:
-                pass
-            all_results['results']['emails'] = self.discover_emails(target, {
-                'discover': True, 'verify': False, 'sources': True
-            })
-            all_results['results']['urls'] = self.hunt_urls(target, {
-                'hunt': True, 'exposed': True
-            })
-            all_results['results']['wayback'] = self.hunt_wayback(target, {
-                'limit': 100, 'interesting_only': True
-            })
-            all_results['results']['pastes'] = self.hunt_pastes(target, {'limit': 20})
-            all_results['results']['ports'] = self.scan_ports(target, {
-                'scan': True, 'ports': 'common'
-            })
-            all_results['results']['dorks'] = self.generate_dorks(target, {'kind': 'domain'})
-            all_results['results']['buckets'] = self.hunt_buckets(target)
-            try:
-                subs = (all_results['results']['domain'] or {}).get('subdomains') or []
-                all_results['results']['takeover'] = self.takeover_intel.check_domain(target, subs)
-            except Exception:
-                pass
-            try:
-                all_results['results']['favicon'] = self.analyze_favicon(target)
-            except Exception:
-                pass
-            try:
-                all_results['results']['related_domains'] = self.find_related_domains(target)
-            except Exception:
-                pass
-            try:
-                all_results['results']['saas'] = self.discover_saas(target)
-            except Exception:
-                pass
-            try:
-                all_results['results']['typosquats'] = self.analyze_typosquats(target, {'limit': 120})
-            except Exception:
-                pass
-            try:
-                all_results['results']['packages'] = self.search_packages(target)
-            except Exception:
-                pass
-            try:
-                all_results['results']['passive_dns'] = self.lookup_passive_dns(target)
-            except Exception:
-                pass
-            try:
-                url = f"https://{target}" if not target.startswith('http') else target
-                all_results['results']['js_secrets'] = self.mine_js_secrets(url)
-            except Exception:
-                pass
-            try:
-                ip = (all_results['results']['domain'].get('dns_records') or {}).get('IP')
-                if ip:
-                    all_results['results']['ip'] = self.analyze_ip(ip, {})
-                    all_results['results']['asn'] = self.analyze_asn(ip)
-                    try:
-                        all_results['results']['abuse'] = self.check_abuse(ip)
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-
-        elif scan_type == "ip":
-            all_results['results']['ip'] = self.analyze_ip(target, {})
-            all_results['results']['asn'] = self.analyze_asn(target)
-            all_results['results']['ports'] = self.scan_ports(target, {
-                'scan': True, 'ports': 'common'
-            })
-            all_results['results']['host_intel'] = self.analyze_host_apis(target, {})
-            all_results['results']['dorks'] = self.generate_dorks(target, {'kind': 'ip'})
-            try:
-                all_results['results']['passive_dns'] = self.lookup_passive_dns(target)
-            except Exception:
-                pass
-            try:
-                all_results['results']['abuse'] = self.check_abuse(target)
-            except Exception:
-                pass
-            try:
-                all_results['results']['ioc'] = self.enrich_ioc(target)
-            except Exception:
-                pass
-
-        elif scan_type == "wallet":
-            all_results['results']['crypto'] = self.analyze_crypto(target, {
-                'tokens': True, 'txs': True, 'chains': 'auto',
-            })
-            all_results['results']['pastes'] = self.hunt_pastes(target, {'limit': 20})
-            all_results['results']['dorks'] = self.generate_dorks(target, {'kind': 'wallet'})
-
-        elif scan_type == "url":
-            all_results['results']['website'] = self.crawl_website(target, {
-                'crawl': True, 'directories': True, 'tech': True, 'extract': True
-            })
-
-        elif scan_type == "phone":
-            all_results['results']['phone'] = self.analyze_phone(target, {})
-
-        elif scan_type == "email":
-            domain = target.split("@", 1)[-1]
-            all_results['results']['pastes'] = self.hunt_pastes(target, {'limit': 25})
-            all_results['results']['emails'] = {
-                'domain': domain,
-                'emails': [target],
-                'verified': self.email_intel.verify([target]),
-                'sources': self.email_intel.find_sources(domain),
-            }
-            all_results['results']['domain'] = self.gather_domain_intel(domain, {
-                'dns': True, 'subdomains': False, 'whois': True, 'ssl': True
-            })
-            try:
-                all_results['results']['email_accounts'] = self.check_email_accounts(target)
-            except Exception:
-                pass
-            try:
-                all_results['results']['perms'] = self.generate_username_perms(target)
-            except Exception:
-                pass
-
-        elif scan_type == "onion":
-            try:
-                all_results['results']['tor_health'] = self.tor_health()
-            except Exception:
-                pass
-            all_results['results']['dark_web'] = self.analyze_dark_web(target, {
-                'analyze': True, 'crawl': True, 'map_links': False, 'depth': 1, 'max_pages': 30
-            })
-            all_results['results']['onion_dirs'] = self.search_onion_dirs(target)
-
-        elif scan_type == "username":
-            all_results['results']['social'] = self.gather_social_intel(target, {
-                'search': True, 'email': True, 'associated': True
-            })
-            all_results['results']['github'] = self.gather_github_intel(target, {
-                'profile': True, 'repos': True, 'email': True, 'creation': True
-            })
-            all_results['results']['pastes'] = self.hunt_pastes(target, {'limit': 15})
-            try:
-                all_results['results']['perms'] = self.generate_username_perms(target)
-            except Exception:
-                pass
-        
-        elif scan_type == "company":
-            all_results['results']['company'] = self.analyze_company(target, {
-                'discover': True, 'check_leaks': True, 'hibp_api_key': None
-            })
-            try:
-                all_results['results']['company_biz'] = self.analyze_company_biz(target)
-            except Exception:
-                pass
-            try:
-                all_results['results']['packages'] = self.search_packages(target)
-            except Exception:
-                pass
-            all_results['results']['pastes'] = self.hunt_pastes(target, {'limit': 15})
-
-        elif scan_type == "person":
-            all_results['results']['person'] = self.analyze_person(target)
-            try:
-                all_results['results']['perms'] = self.generate_username_perms(target)
-            except Exception:
-                pass
-            all_results['results']['pastes'] = self.hunt_pastes(target, {'limit': 15})
-            # Light social on first username seed
-            seeds = (all_results['results']['person'] or {}).get('username_seeds') or []
-            if seeds:
-                try:
-                    all_results['results']['social'] = self.gather_social_intel(seeds[0], {
-                        'search': True, 'email': False, 'associated': False
-                    })
-                except Exception:
-                    pass
+        active = not self.passive
+        set_passive_target(target if self.passive else "")
+        try:
+            getattr(self, f"_scan_{scan_type}")(target, out, active)
+        finally:
+            set_passive_target("")
 
         all_results['correlation'] = self.correlate_results(all_results)
-        try:
-            all_results['results']['graph'] = self.export_graph(all_results, {'json': True, 'graphml': True})
-        except Exception:
-            pass
+        self._run_steps(out, ('graph', lambda: self.export_graph(all_results)))
         return all_results
-    
+
+    def _scan_domain(self, t: str, out: Dict, active: bool) -> None:
+        url = f"https://{t}"
+        steps = [
+            ('domain', lambda: self.gather_domain_intel(t, {'ssl': active, 'brute': active})),
+            ('emails', lambda: self.discover_emails(t, {'verify': False})),
+            ('wayback', lambda: self.hunt_wayback(t, {'limit': 200})),
+            ('pastes', lambda: self.hunt_pastes(t, {'limit': 20})),
+            ('dorks', lambda: self.generate_dorks(t, {'kind': 'domain'})),
+            ('typosquats', lambda: self.analyze_typosquats(t, {'limit': 120})),
+            ('packages', lambda: self.search_packages(t)),
+            ('passive_dns', lambda: self.lookup_passive_dns(t)),
+        ]
+        if active:
+            steps += [
+                ('website', lambda: self.crawl_website(url, {})),
+                ('ports', lambda: self.scan_ports(t, {})),
+                ('buckets', lambda: self.hunt_buckets(t)),
+                ('favicon', lambda: self.analyze_favicon(t)),
+                ('related_domains', lambda: self.find_related_domains(t)),
+                ('saas', lambda: self.discover_saas(t)),
+                ('js_secrets', lambda: self.mine_js_secrets(url)),
+            ]
+        self._run_steps(out, *steps)
+
+        # These build on the subdomains and IP found above
+        steps = []
+        if active:
+            subs = out['domain'].get('subdomains') or []
+            steps.append(('takeover', lambda: self.takeover_intel.check_domain(t, subs)))
+        ip = (out['domain'].get('dns_records') or {}).get('IP')
+        if ip:
+            steps += self._ip_steps(ip)
+        self._run_steps(out, *steps)
+
+    def _ip_steps(self, ip: str) -> List[Tuple[str, Callable[[], Any]]]:
+        return [
+            ('ip', lambda: self.analyze_ip(ip, {})),
+            ('asn', lambda: self.analyze_asn(ip)),
+            ('abuse', lambda: self.check_abuse(ip)),
+            ('host_intel', lambda: self.analyze_host_apis(ip)),
+        ]
+
+    def _scan_ip(self, t: str, out: Dict, active: bool) -> None:
+        steps = self._ip_steps(t) + [
+            ('dorks', lambda: self.generate_dorks(t, {'kind': 'ip'})),
+            ('passive_dns', lambda: self.lookup_passive_dns(t)),
+            ('ioc', lambda: self.enrich_ioc(t)),
+        ]
+        if active:
+            steps.append(('ports', lambda: self.scan_ports(t, {})))
+        self._run_steps(out, *steps)
+
+    def _scan_wallet(self, t: str, out: Dict, active: bool) -> None:
+        self._run_steps(
+            out,
+            ('crypto', lambda: self.analyze_crypto(t, {'tokens': True, 'txs': True, 'chains': 'auto'})),
+            ('pastes', lambda: self.hunt_pastes(t, {'limit': 20})),
+            ('dorks', lambda: self.generate_dorks(t, {'kind': 'wallet'})),
+        )
+
+    def _scan_url(self, t: str, out: Dict, active: bool) -> None:
+        self._run_steps(
+            out,
+            ('website', lambda: self.crawl_website(t, {})),
+            ('js_secrets', lambda: self.mine_js_secrets(t)),
+        )
+
+    def _scan_phone(self, t: str, out: Dict, active: bool) -> None:
+        self._run_steps(out, ('phone', lambda: self.analyze_phone(t)))
+
+    def _scan_email(self, t: str, out: Dict, active: bool) -> None:
+        domain = t.split("@", 1)[-1]
+        self._run_steps(
+            out,
+            ('pastes', lambda: self.hunt_pastes(t, {'limit': 25})),
+            ('emails', lambda: {
+                'domain': domain,
+                'emails': [t],
+                'verified': self.email_intel.verify([t]),
+                'sources': self.email_intel.find_sources(domain),
+            }),
+            ('domain', lambda: self.gather_domain_intel(domain, {'subdomains': False})),
+            ('email_accounts', lambda: self.check_email_accounts(t)),
+            ('perms', lambda: self.generate_username_perms(t)),
+        )
+
+    def _scan_onion(self, t: str, out: Dict, active: bool) -> None:
+        self._run_steps(
+            out,
+            ('tor_health', self.tor_health),
+            ('dark_web', lambda: self.analyze_dark_web(t, {'crawl': True, 'depth': 1, 'max_pages': 30})),
+            ('onion_dirs', lambda: self.search_onion_dirs(t)),
+        )
+
+    def _scan_username(self, t: str, out: Dict, active: bool) -> None:
+        self._run_steps(
+            out,
+            ('social', lambda: self.gather_social_intel(t, {})),
+            ('github', lambda: self.gather_github_intel(t, {})),
+            ('pastes', lambda: self.hunt_pastes(t, {'limit': 15})),
+            ('perms', lambda: self.generate_username_perms(t)),
+        )
+
+    def _scan_company(self, t: str, out: Dict, active: bool) -> None:
+        self._run_steps(
+            out,
+            ('company', lambda: self.analyze_company(t, {'hibp_api_key': self.keys['hibp_api_key']})),
+            ('company_biz', lambda: self.analyze_company_biz(t)),
+            ('packages', lambda: self.search_packages(t)),
+            ('pastes', lambda: self.hunt_pastes(t, {'limit': 15})),
+        )
+
+    def _scan_person(self, t: str, out: Dict, active: bool) -> None:
+        self._run_steps(
+            out,
+            ('person', lambda: self.analyze_person(t)),
+            ('perms', lambda: self.generate_username_perms(t)),
+            ('pastes', lambda: self.hunt_pastes(t, {'limit': 15})),
+        )
+        seeds = out['person'].get('username_seeds') or []
+        if seeds:  # light social pass on the most likely handle
+            self._run_steps(out, ('social', lambda: self.gather_social_intel(
+                seeds[0], {'email': False, 'associated': False})))
+
     def save_results(self, results: Dict, format: str = "json") -> str:
         """Save results to file"""
+        failed = drain_failures()
+        if failed:
+            results.setdefault('results', {})['source_health'] = {
+                'note': 'Missing results from these sources mean "not checked", not "nothing there".',
+                'failed': failed,
+            }
         annotate_results(results)
         safe_target = "".join(c if c.isalnum() or c in "._-" else "_" for c in str(results.get('target', 'unknown')))[:80]
-        filename = f"osint_{self.timestamp}_{safe_target}.{format}"
+        filename = f"osint_{results.get('timestamp') or self.timestamp}_{safe_target}.{format}"
         filepath = self.output_dir / filename
         
         if format == "json":
@@ -854,6 +852,8 @@ See README.md / QUICKSTART.md for the full feature list.
                        help='Type of target (default: auto-detect)')
     parser.add_argument('--full', action='store_true', help='Run full comprehensive scan')
     parser.add_argument('--auto', action='store_true', help='Auto-detect target type and scan')
+    parser.add_argument('--passive', action='store_true',
+                       help='Full scan from third-party sources only; sends no HTTP, TLS or port probes to the target (domain/ip)')
     
     # Module flags
     parser.add_argument('--dns', action='store_true', help='DNS enumeration')
@@ -921,14 +921,14 @@ See README.md / QUICKSTART.md for the full feature list.
     parser.add_argument('--keywords-file', help='Keywords file for URLTeam search')
     parser.add_argument('--urlteam-date', default='latest', help='URLTeam archive date (latest, YYYY-MM-DD, YYYY, or range)')
     parser.add_argument('--max-pages', type=int, default=500, help='Maximum pages to crawl (default: 500)')
-    parser.add_argument('--hibp-api-key', help='Have I Been Pwned API key (for leak checking)')
-    parser.add_argument('--github-token', help='GitHub API token (raises rate limits)')
-    parser.add_argument('--shodan-key', help='Shodan API key')
-    parser.add_argument('--censys-id', help='Censys API ID')
-    parser.add_argument('--censys-secret', help='Censys API secret')
-    parser.add_argument('--vt-key', help='VirusTotal API key')
-    parser.add_argument('--otx-key', help='AlienVault OTX API key')
-    parser.add_argument('--etherscan-key', help='Etherscan API key (ETH tx history)')
+    parser.add_argument('--hibp-api-key', help='Have I Been Pwned API key (for leak checking); prefer $HIBP_API_KEY')
+    parser.add_argument('--github-token', help='GitHub API token (raises rate limits); prefer $GITHUB_TOKEN')
+    parser.add_argument('--shodan-key', help='Shodan API key; prefer $SHODAN_API_KEY')
+    parser.add_argument('--censys-id', help='Censys API ID; prefer $CENSYS_API_ID')
+    parser.add_argument('--censys-secret', help='Censys API secret; prefer $CENSYS_API_SECRET')
+    parser.add_argument('--vt-key', help='VirusTotal API key; prefer $VT_API_KEY')
+    parser.add_argument('--otx-key', help='AlienVault OTX API key; prefer $OTX_API_KEY')
+    parser.add_argument('--etherscan-key', help='Etherscan API key (ETH tx history); prefer $ETHERSCAN_API_KEY')
     parser.add_argument('--rate-limit', type=float, default=0.0, help='Max requests/sec soft limit (0=off)')
     parser.add_argument('-o', '--output', default='reports', help='Output directory (default: reports)')
     parser.add_argument('-f', '--format', choices=['json', 'txt', 'html', 'md'], default='json',
@@ -942,14 +942,9 @@ See README.md / QUICKSTART.md for the full feature list.
     # Initialize toolkit
     toolkit = OSINTToolkit(
         output_dir=args.output,
-        github_token=args.github_token,
-        shodan_key=args.shodan_key,
-        censys_id=args.censys_id,
-        censys_secret=args.censys_secret,
-        vt_key=args.vt_key,
-        otx_key=args.otx_key,
-        etherscan_key=args.etherscan_key,
         rate_limit=args.rate_limit,
+        passive=args.passive,
+        keys={k: getattr(args, k) for k in KEY_ENV},
     )
 
     if args.case_list:
@@ -965,7 +960,7 @@ See README.md / QUICKSTART.md for the full feature list.
             print(f"{p.get('id')}\t{p.get('name')}\t{p.get('description', '')}")
         return
     if args.crypto_chains:
-        from modules.crypto_intel import CryptoIntel, CHAIN_GROUPS, ERC20_VIA_EVM, _EVM_RPCS
+        from modules.crypto_intel import CHAIN_GROUPS, ERC20_VIA_EVM, _EVM_RPCS
         print("Selectable groups (pass via --chains):\n")
         print(f"  {'GROUP':12}  {'FAMILY':12}  NOTE")
         for name, meta in sorted(CHAIN_GROUPS.items()):
@@ -998,7 +993,11 @@ See README.md / QUICKSTART.md for the full feature list.
             toolkit.dark_web_intel = DarkWebIntel(use_tor=True)
         for target in lines:
             print(f"\n[+] Batch target: {target}")
-            results = toolkit.run_auto_scan(target)
+            try:
+                results = toolkit.run_auto_scan(target)
+            except ValueError as exc:
+                print(f"[!] Skipped {target}: {exc}")
+                continue
             path = toolkit.save_results(results, args.format)
             if args.case:
                 toolkit.cases.attach_scan(args.case, {
@@ -1032,7 +1031,7 @@ See README.md / QUICKSTART.md for the full feature list.
         scan_type = detect_target_type(args.target)
     
     try:
-        if args.full or args.auto:
+        if args.full or args.auto or args.passive:
             results = toolkit.run_full_scan(args.target, scan_type)
         else:
             # Run specific modules
@@ -1252,7 +1251,7 @@ See README.md / QUICKSTART.md for the full feature list.
                 results['results']['company'] = toolkit.analyze_company(args.target, {
                     'discover': args.employees or not args.leaks,
                     'check_leaks': args.leaks or not args.employees,
-                    'hibp_api_key': args.hibp_api_key
+                    'hibp_api_key': toolkit.keys['hibp_api_key']
                 })
                 if args.company_biz or not any([args.employees, args.leaks, args.packages]):
                     if 'company_biz' not in results['results']:
@@ -1277,7 +1276,7 @@ See README.md / QUICKSTART.md for the full feature list.
         
         # Save results
         if not args.quiet:
-            print(f"\n[+] Saving results...")
+            print("\n[+] Saving results...")
         filepath = toolkit.save_results(results, args.format)
         if args.case:
             toolkit.cases.attach_scan(args.case, {
@@ -1289,7 +1288,7 @@ See README.md / QUICKSTART.md for the full feature list.
         
         if not args.quiet:
             print(f"\n{'='*60}")
-            print(f"  Scan completed successfully!")
+            print("  Scan completed successfully!")
             print(f"  Results saved to: {filepath}")
             print(f"{'='*60}\n")
         

@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS, is_safe_host
 from modules.result_quality import CONF_HIGH, CONF_LOW, CONF_MEDIUM
 
@@ -37,21 +38,21 @@ FINGERPRINTS: List[Tuple[str, Tuple[str, ...], Tuple[str, ...]]] = [
     ("Surge.sh", ("surge.sh",),
      ("project not found", "repository not found")),
     ("Bitbucket", ("bitbucket.io",),
-     ("Repository not found")),
+     ("Repository not found",)),
     ("Netlify", ("netlify.app", "netlify.com"),
      ("Not Found - Request ID:", "page not found")),
     ("Cargo", ("cargocollective.com",),
-     ("404 Not Found for")),
+     ("404 Not Found for",)),
     ("Feedpress", ("feedpress.me",),
-     ("The feed has not been found.")),
+     ("The feed has not been found.",)),
     ("Readme.io", ("readme.io",),
      ("Project doesnt exist", "project not found")),
     ("Help Scout", ("helpscoutdocs.com",),
-     ("No settings were found for this company:")),
+     ("No settings were found for this company:",)),
     ("JetBrains", ("myjetbrains.com",),
-     ("is not a registered InCloud YouTrack")),
+     ("is not a registered InCloud YouTrack",)),
     ("Unbounce", ("unbouncepages.com",),
-     ("The requested URL was not found on this server")),
+     ("The requested URL was not found on this server",)),
     ("SmugMug", ("smugmug.com",),
      ('"status":"error"', "Page Not Found")),
 ]
@@ -61,7 +62,7 @@ class TakeoverIntel:
     """Check hosts for dangling DNS / takeover fingerprints."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession(probe=True)
         self.session.headers.update(DEFAULT_HEADERS)
 
     def check(self, hosts: List[str], threads: int = 15) -> Dict[str, Any]:

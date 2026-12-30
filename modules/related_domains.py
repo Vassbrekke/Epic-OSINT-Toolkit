@@ -5,20 +5,14 @@ from __future__ import annotations
 import socket
 import ssl
 from typing import Any, Dict, List, Set
-from urllib.parse import quote
 
-import requests
-
-from modules.http_util import pace, rotate_headers
+from modules.domain_intel import DomainIntel
 from modules.net_util import is_safe_host
+from modules.passive_dns import PassiveDNSIntel
 
 
 class RelatedDomainsIntel:
     """Find domains related to a target via CT + shared IP + SSL SANs."""
-
-    def __init__(self):
-        self.session = requests.Session()
-        self.session.headers.update(rotate_headers())
 
     def find(self, domain: str) -> Dict[str, Any]:
         domain = (domain or "").strip().lower().removeprefix("http://").removeprefix("https://").split("/")[0]
@@ -28,27 +22,10 @@ class RelatedDomainsIntel:
         related: Set[str] = set()
         sources: Dict[str, List[str]] = {"ct_sans": [], "ssl_sans": [], "same_ip": []}
 
-        # Certificate Transparency neighboring names
-        try:
-            pace()
-            r = self.session.get(
-                f"https://crt.sh/?q={quote('%.' + domain)}&output=json",
-                timeout=25,
-            )
-            if r.status_code == 200:
-                for entry in r.json()[:200]:
-                    for name in str(entry.get("name_value") or "").split("\n"):
-                        n = name.strip().lstrip("*.").lower()
-                        if n and n != domain and "." in n:
-                            # same registrable-ish or shares suffix
-                            if n.endswith("." + domain) or domain.endswith("." + n.split(".", 1)[-1]):
-                                related.add(n)
-                                sources["ct_sans"].append(n)
-                            elif self._same_sld(domain, n):
-                                related.add(n)
-                                sources["ct_sans"].append(n)
-        except (requests.RequestException, ValueError):
-            pass
+        for n in DomainIntel._ct_names(domain):
+            if n and n != domain and self._same_sld(domain, n):
+                related.add(n)
+                sources["ct_sans"].append(n)
 
         # Live SSL SAN
         try:
@@ -65,20 +42,13 @@ class RelatedDomainsIntel:
         except OSError:
             pass
 
-        # Same IP reverse / crt for IP
+        # Other names on the same IP
         try:
             ip = socket.gethostbyname(domain)
-            pace()
-            r = self.session.get(f"https://crt.sh/?q={quote(ip)}&output=json", timeout=20)
-            if r.status_code == 200:
-                for entry in r.json()[:100]:
-                    for name in str(entry.get("name_value") or "").split("\n"):
-                        n = name.strip().lstrip("*.").lower()
-                        if n and n != domain and "." in n and not n.startswith("."):
-                            related.add(n)
-                            sources["same_ip"].append(n)
             sources["ip"] = [ip]
-        except (OSError, requests.RequestException, ValueError):
+            sources["same_ip"] = [h for h in PassiveDNSIntel()._by_ip(ip)["hosts"] if h != domain]
+            related.update(sources["same_ip"])
+        except OSError:
             pass
 
         # de-dupe source lists

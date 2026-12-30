@@ -1,6 +1,6 @@
 """Employee Intelligence Module - Company employee discovery and leaked credential checking"""
 
-import requests
+from modules.http_util import http_get
 import re
 from typing import Dict, List, Optional
 from urllib.parse import quote
@@ -73,7 +73,7 @@ class EmployeeIntel:
         try:
             # Search GitHub for users with company in bio or email
             url = f"https://api.github.com/search/users?q={quote(company)}"
-            response = requests.get(url, headers=self.headers, timeout=10)
+            response = http_get(url, headers=self.headers, timeout=10)
             
             if response.status_code == 200:
                 data = response.json()
@@ -84,7 +84,7 @@ class EmployeeIntel:
                     # Get user details
                     try:
                         user_url = f"https://api.github.com/users/{username}"
-                        user_response = requests.get(user_url, headers=self.headers, timeout=10)
+                        user_response = http_get(user_url, headers=self.headers, timeout=10)
                         if user_response.status_code == 200:
                             user_data = user_response.json()
                             
@@ -148,11 +148,11 @@ class EmployeeIntel:
             # Prefer group lookup over username match (old code falsely treated
             # "user named Acme" as an employee of Acme).
             gurl = f"https://gitlab.com/api/v4/groups/{quote(slug, safe='')}"
-            gr = requests.get(gurl, headers=self.headers, timeout=10)
+            gr = http_get(gurl, headers=self.headers, timeout=10)
             if gr.status_code != 200:
                 return employees
             members_url = f"https://gitlab.com/api/v4/groups/{quote(slug, safe='')}/members"
-            response = requests.get(members_url, headers=self.headers, timeout=10)
+            response = http_get(members_url, headers=self.headers, timeout=10)
             if response.status_code == 200:
                 users = response.json() if isinstance(response.json(), list) else []
                 for user in users[:50]:
@@ -190,7 +190,7 @@ class EmployeeIntel:
         for path in common_paths:
             try:
                 url = f"https://{company}{path}"
-                response = requests.get(url, headers=self.headers, timeout=10)
+                response = http_get(url, headers=self.headers, timeout=10)
                 if response.status_code == 200:
                     # Extract names and emails from page
                     emails = re.findall(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b', response.text)
@@ -208,43 +208,6 @@ class EmployeeIntel:
         
         return employees
     
-    def find_personal_emails(self, employee: Dict) -> List[str]:
-        """Find personal email addresses for an employee"""
-        emails = []
-        
-        name = employee.get('name', '')
-        if not name:
-            return emails
-        
-        # Parse name
-        name_parts = name.lower().split()
-        if len(name_parts) >= 2:
-            firstname = name_parts[0]
-            lastname = name_parts[-1]
-            
-            # Common email domains
-            domains = [
-                'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com',
-                'protonmail.com', 'icloud.com', 'aol.com', 'mail.com'
-            ]
-            
-            # Generate email variations
-            patterns = [
-                f"{firstname}.{lastname}",
-                f"{firstname}{lastname}",
-                f"{firstname[0]}.{lastname}",
-                f"{firstname}.{lastname[0]}",
-                f"{firstname[0]}{lastname}",
-                f"{firstname}_{lastname}",
-                f"{firstname}-{lastname}"
-            ]
-            
-            for pattern in patterns:
-                for domain in domains:
-                    emails.append(f"{pattern}@{domain}")
-        
-        return list(set(emails))
-    
     def check_leaked_credentials(self, email: str, api_key: Optional[str] = None) -> Dict:
         """Check if email has leaked credentials using Have I Been Pwned"""
         result = {
@@ -253,35 +216,39 @@ class EmployeeIntel:
             'breaches': [],
             'pastes': []
         }
+        if not api_key:
+            return {**result, 'breached': None, 'error': 'Not checked: HIBP requires an API key'}
         
         try:
             # Check breaches
-            url = f"{self.hibp_email_api}/breachedaccount/{quote(email)}"
+            url = f"{self.hibp_email_api}/breachedaccount/{quote(email, safe='')}"
             headers = self.headers.copy()
             if api_key:
                 headers['hibp-api-key'] = api_key
             
-            response = requests.get(url, headers=headers, timeout=10)
+            response = http_get(url, headers=headers, timeout=10)
             
             if response.status_code == 200:
                 result['breached'] = True
                 result['breaches'] = response.json()
             elif response.status_code == 404:
                 result['breached'] = False
-            elif response.status_code == 429:
-                result['error'] = 'Rate limited - API key recommended'
+            else:
+                result['breached'] = None
+                result['error'] = f'Not checked: HTTP {response.status_code}'
         
         except Exception as e:
+            result['breached'] = None
             result['error'] = str(e)
         
         # Check pastes (requires API key)
         if api_key:
             try:
-                url = f"{self.hibp_email_api}/pasteaccount/{quote(email)}"
+                url = f"{self.hibp_email_api}/pasteaccount/{quote(email, safe='')}"
                 headers = self.headers.copy()
                 headers['hibp-api-key'] = api_key
                 
-                response = requests.get(url, headers=headers, timeout=10)
+                response = http_get(url, headers=headers, timeout=10)
                 if response.status_code == 200:
                     result['pastes'] = response.json()
             except:
@@ -298,7 +265,7 @@ class EmployeeIntel:
         
         try:
             url = f"{self.hibp_api}/range/{prefix}"
-            response = requests.get(url, headers=self.headers, timeout=10)
+            response = http_get(url, headers=self.headers, timeout=10)
             
             if response.status_code == 200:
                 hashes = response.text.split('\n')
@@ -321,7 +288,7 @@ class EmployeeIntel:
             username = github_url.split('/')[-1]
             try:
                 url = f"https://api.github.com/users/{username}/repos"
-                response = requests.get(url, headers=self.headers, timeout=10)
+                response = http_get(url, headers=self.headers, timeout=10)
                 if response.status_code == 200:
                     for repo in response.json():
                         repos.append({
@@ -342,7 +309,7 @@ class EmployeeIntel:
             username = gitlab_url.split('/')[-1]
             try:
                 url = f"https://gitlab.com/api/v4/users/{username}/projects"
-                response = requests.get(url, headers=self.headers, timeout=10)
+                response = http_get(url, headers=self.headers, timeout=10)
                 if response.status_code == 200:
                     for repo in response.json():
                         repos.append({
@@ -366,19 +333,19 @@ class EmployeeIntel:
         }
         
         # Discover employees from multiple sources
-        print(f"  [*] Discovering employees from GitHub...")
+        print("  [*] Discovering employees from GitHub...")
         github_employees = self._discover_from_github(company)
         results['employees'].extend(github_employees)
         
-        print(f"  [*] Discovering employees from GitLab...")
+        print("  [*] Discovering employees from GitLab...")
         gitlab_employees = self._discover_from_gitlab(company)
         results['employees'].extend(gitlab_employees)
         
-        print(f"  [*] Discovering employees from website...")
+        print("  [*] Discovering employees from website...")
         website_employees = self._discover_from_website(company)
         results['employees'].extend(website_employees)
 
-        print(f"  [*] LinkedIn public pivots...")
+        print("  [*] LinkedIn public pivots...")
         results['linkedin_pivots'] = self._discover_from_linkedin(company)
         
         # Remove duplicates
@@ -391,37 +358,8 @@ class EmployeeIntel:
                 unique_employees.append(emp)
         results['employees'] = unique_employees
         
-        # Find personal emails and check for leaks
-        print(f"  [*] Checking for leaked credentials...")
-        for employee in results['employees']:
-            # Get personal emails
-            personal_emails = self.find_personal_emails(employee)
-            
-            # Check work email if available
-            work_email = employee.get('email')
-            if work_email:
-                leak_check = self.check_leaked_credentials(work_email)
-                if leak_check.get('breached'):
-                    results['leaked_credentials'].append({
-                        'employee': employee.get('name'),
-                        'email': work_email,
-                        'breaches': leak_check.get('breaches', []),
-                        'type': 'work'
-                    })
-            
-            # Check personal emails
-            for email in personal_emails[:3]:  # Limit to 3 per employee
-                leak_check = self.check_leaked_credentials(email)
-                if leak_check.get('breached'):
-                    results['leaked_credentials'].append({
-                        'employee': employee.get('name'),
-                        'email': email,
-                        'breaches': leak_check.get('breaches', []),
-                        'type': 'personal'
-                    })
-        
         # Find repositories
-        print(f"  [*] Finding employee repositories...")
+        print("  [*] Finding employee repositories...")
         for employee in results['employees']:
             repos = self.find_employee_repositories(employee)
             if repos:

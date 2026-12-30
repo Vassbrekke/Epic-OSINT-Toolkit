@@ -12,7 +12,7 @@ Inspired by and combining ideas from:
 - **TorBot** — dark-web .onion analysis  
 - **EmploLeaks** — employees + breach checks  
 - **Emora / Profil3r / Sherlock-class** — username matrix  
-- Plus: Wayback CDX, BGPView ASN, cloud buckets, takeover fingerprints, favicon/Shodan pivots, EXIF, dork packs, SaaS tenants, typosquats, package registries, company filings, person pivots, **Web3 multi-chain OSINT**
+- Plus: Wayback CDX, RIPEstat ASN, cloud buckets, takeover fingerprints, favicon/Shodan pivots, EXIF, dork packs, SaaS tenants, typosquats, package registries, company filings, person pivots, **Web3 multi-chain OSINT**
 
 All in one toolkit with **auto target detection**, **entity correlation**, styled reports, and a keyboard-driven split-pane TUI.
 
@@ -46,8 +46,8 @@ All in one toolkit with **auto target detection**, **entity correlation**, style
 ### Domain & DNS
 - DNS: A, AAAA, MX, NS, TXT, CNAME, SOA, PTR
 - Email auth: SPF, DMARC, DKIM selectors
-- DNSSEC: DNSKEY / DS / RRSIG
-- Subdomains: brute-force, crt.sh, HackerTarget
+- DNSSEC: DNSKEY / DS
+- Subdomains: crt.sh (CertSpotter fallback), HackerTarget, brute-force with wildcard detection
 - WHOIS + SSL certificate analysis
 - Related domains: CT SANs, live SSL SANs, same-IP neighbors
 - Typosquat / lookalike generation + live DNS resolve
@@ -55,10 +55,10 @@ All in one toolkit with **auto target detection**, **entity correlation**, style
 - Abuse / DNSBL reputation lists
 
 ### IP / ASN / host surface
-- Geo, ISP/org, reverse DNS, proxy/hosting risk (ip-api + BGPView)
+- Geo, ISP/org, reverse DNS, proxy/hosting risk (ip-api + RIPEstat)
 - ASN netblocks, peers, upstreams
 - Port scan + banners (+ optional nmap)
-- Optional **Shodan** / **Censys** (API keys)
+- Known ports / CVEs from Shodan InternetDB (no key); full **Shodan** / **Censys** with API keys
 - IOC enrich: VirusTotal / AlienVault OTX (+ public pivots)
 
 ### Cloud, SaaS & supply chain
@@ -79,14 +79,14 @@ All in one toolkit with **auto target detection**, **entity correlation**, style
 - Paste / GitHub code leak hunt
 
 ### People, email & social
-- **100+** platform username matrix (soft-404 aware)
+- **100+** platform username matrix; every hit is re-tested with a random username to expose sites that accept anything
 - Username / name / email local-part permutations
 - GitHub profile, orgs, emails, repos
 - Email discover / MX + SMTP RCPT verify / sources
 - Holehe-style email → account registration checks
 - Person OSINT: full-name parse, username/email seeds, GitHub user hits, people-search pivots
 - Employees (GitHub / GitLab / website) + HIBP leak checks
-- Company business intel: OpenCorporates, SEC EDGAR tickers, registry pivots
+- Company business intel: GLEIF legal entities, SEC EDGAR tickers, registry pivots
 - Phone: E.164 normalize, country hints, leak-style pivots
 
 ### Media & documents
@@ -121,6 +121,10 @@ Select **what to query** so you are not sweeping every chain every time:
 
 ### Optional API keys
 GitHub · Shodan · Censys · HIBP · VirusTotal · OTX · Etherscan
+
+Prefer environment variables; keys passed as flags end up in shell history and the process list:
+
+`GITHUB_TOKEN` `SHODAN_API_KEY` `CENSYS_API_ID` `CENSYS_API_SECRET` `HIBP_API_KEY` `VT_API_KEY` `OTX_API_KEY` `ETHERSCAN_API_KEY`
 
 ---
 
@@ -191,6 +195,9 @@ Wide terminal (≥100×22): left **MODULES** list, right content pane (logo when
 python osint_toolkit.py -t example.com --full
 python osint_toolkit.py -t example.com --auto
 
+# Passive: third-party sources only, no HTTP or port scan against the target
+python osint_toolkit.py -t example.com --passive
+
 # Domain stack
 python osint_toolkit.py -t example.com --dns --subdomains --emails --ports
 python osint_toolkit.py -t example.com --dorks --buckets --takeover --favicon
@@ -238,7 +245,7 @@ python osint_toolkit.py -t example.com --plugin example_echo
 -t / --target TARGET
 --tui
 --type {domain,username,ip,url,company,person,onion,phone,email,wallet,auto}
---full · --auto
+--full · --auto · --passive (domain / ip)
 
 Modules:
   --dns --subdomains --whois --ssl
@@ -278,7 +285,7 @@ Run `python osint_toolkit.py --help` for the full list.
 | `related_domains.py` | CT / SSL / same-IP |
 | `typosquat_intel.py` | Lookalike domains + DNS resolve |
 | `saas_intel.py` | Azure AD / Workspace / Slack / Okta tenants |
-| `company_intel.py` | OpenCorporates / SEC EDGAR / business pivots |
+| `company_intel.py` | GLEIF / SEC EDGAR / business pivots |
 | `person_intel.py` | Full-name seeds + people-search pivots |
 | `package_intel.py` | npm / PyPI / crates / RubyGems / Docker Hub |
 | `passive_dns.py` | Passive DNS |
@@ -304,7 +311,7 @@ Run `python osint_toolkit.py --help` for the full list.
 | `image_pivot.py` | Reverse-image search URLs |
 | `phone_intel.py` | Phone OSINT |
 | `port_scanner.py` | Ports / banners |
-| `host_intel.py` | Shodan / Censys |
+| `host_intel.py` | Shodan InternetDB / Shodan / Censys |
 | `employee_intel.py` | Staff discovery / HIBP |
 | `dark_web_intel.py` | Onion + Ahmia + Tor health |
 | `cases.py` / `graph_export.py` | Cases + GraphML |
@@ -313,7 +320,7 @@ Run `python osint_toolkit.py --help` for the full list.
 | `report_generator.py` | TXT / HTML / Markdown / summary + findings ledger |
 | `result_quality.py` | Confidence scoring, provenance stamping, soft-404 |
 | `tui.py` / `tui_style.py` | Split-pane ASCII UI + styled reports |
-| `http_util.py` / `net_util.py` | Rate-limit, UA rotation, SSRF-safe hosts |
+| `http_util.py` / `net_util.py` | One guarded HTTP path: SSRF checks on every redirect, rate limit, size/time caps, failure log |
 
 ---
 
@@ -340,6 +347,18 @@ OSINT coverage here is broad (DNS, social, crawl, dark web, employees, breaches,
 | **False-positive notes** | Why this class of hit is often wrong |
 
 Reports hide below-medium claims by default; they remain in JSON `findings[]`. Corroborate with a second independent source before acting.
+
+**Not checked is not the same as not found.** Sources that failed, blocked us or need a key are listed under `source_health` and as `NOT CHECKED` in the summary. Without an HIBP key, breach status is reported as unknown.
+
+**Passive mode** still sends DNS queries through your resolver, which the target's name servers may see.
+
+## Tests
+
+Offline, no extra dependencies:
+
+```bash
+python -m unittest discover -s tests
+```
 
 ---
 

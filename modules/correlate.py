@@ -6,6 +6,8 @@ import re
 from typing import Any, Dict, List, Set
 from urllib.parse import urlparse
 
+from modules.result_quality import _SKIP_WALK_KEYS
+
 _EMAIL = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 _IPV4 = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 _IPV6 = re.compile(r"^[0-9a-fA-F:]+$")
@@ -81,6 +83,14 @@ def detect_target_type(raw: str) -> str:
     return "company"
 
 
+# Generated candidates and search links — never entities we observed
+_NOT_OBSERVED = _SKIP_WALK_KEYS | {
+    "perms", "image_pivots", "pattern_guesses", "username_seeds", "email_seeds",
+    "not_found", "unknown", "low_confidence", "source", "fp_notes", "note",
+}
+_FILE_SUFFIX = re.compile(r"\.(?:js|css|php|html?|json|xml|png|jpe?g|gif|svg|ico|pdf|txt|woff2?)$", re.I)
+
+
 class Correlator:
     """Extract entities from scan results and build simple link graph."""
 
@@ -124,11 +134,15 @@ class Correlator:
         if depth > 8:
             return
         if isinstance(obj, dict):
+            if obj.get("exists", True) in (False, None) or obj.get("confidence") in ("low", "unknown"):
+                return
             for k, v in obj.items():
                 kl = str(k).lower()
+                if kl in _NOT_OBSERVED:
+                    continue
                 if isinstance(v, str):
                     self._classify_value(v, entities)
-                    if "email" in kl:
+                    if "email" in kl and _EMAIL.match(v):
                         self._add_entity(entities, "email", v)
                     elif "username" in kl or kl in ("login", "user"):
                         self._add_entity(entities, "username", v)
@@ -170,7 +184,7 @@ class Correlator:
             self._add_entity(entities, "wallet", v)
         elif _IPV4.match(v):
             self._add_entity(entities, "ip", v)
-        elif _DOMAIN.match(v):
+        elif _DOMAIN.match(v) and not _FILE_SUFFIX.search(v):
             self._add_entity(entities, "domain", v)
         elif _ONION.match(v):
             self._add_entity(entities, "domain", v.lower())

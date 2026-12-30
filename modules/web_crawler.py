@@ -1,10 +1,12 @@
 """Web Crawler Module - Website crawling, directory enumeration, technology detection"""
 
 import json
+import secrets
 import requests
+from modules.http_util import SafeSession
 from bs4 import BeautifulSoup
 import re
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Set
 from urllib.parse import urljoin, urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
@@ -17,7 +19,7 @@ class WebCrawler:
         self.headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         }
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(self.headers)
         self.visited_urls: Set[str] = set()
         
@@ -120,11 +122,24 @@ class WebCrawler:
         base_url = url.rstrip('/')
         found_directories = []
         
+        # Many sites answer 200/302/403 for anything; drop hits identical to a nonsense path.
+        try:
+            r = self.session.get(f"{base_url}/{secrets.token_hex(12)}", timeout=5, allow_redirects=False)
+            baseline = (r.status_code, len(r.content))
+        except requests.RequestException:
+            baseline = (None, 0)
+
+        def is_baseline(response) -> bool:
+            size = len(response.content)
+            return response.status_code == baseline[0] and (
+                response.status_code != 200 or abs(size - baseline[1]) <= max(64, baseline[1] // 20)
+            )
+
         def check_directory(directory):
             test_url = f"{base_url}/{directory}"
             try:
                 response = self.session.get(test_url, timeout=5, allow_redirects=False)
-                if response.status_code in [200, 301, 302, 403]:
+                if response.status_code in [200, 301, 302, 403] and not is_baseline(response):
                     return {
                         'url': test_url,
                         'status_code': response.status_code,

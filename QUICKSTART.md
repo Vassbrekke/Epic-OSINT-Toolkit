@@ -81,6 +81,7 @@ Everything the toolkit can do today:
 ```bash
 python osint_toolkit.py -t example.com --auto
 python osint_toolkit.py -t example.com --full
+python osint_toolkit.py -t example.com --passive   # no HTTP or port scan against the target
 python osint_toolkit.py -t 8.8.8.8 --type ip --full
 python osint_toolkit.py -t "Jane Doe" --type person --full
 ```
@@ -146,6 +147,9 @@ python osint_toolkit.py -t example.com --plugin example_echo
 ```
 
 ### Optional API keys
+
+Prefer environment variables (`GITHUB_TOKEN`, `SHODAN_API_KEY`, `HIBP_API_KEY`, … — full list in the README); flags also work but land in shell history.
+
 ```bash
 python osint_toolkit.py -t 1.2.3.4 --shodan --shodan-key YOUR_KEY
 python osint_toolkit.py -t example.com --pastes --github-token YOUR_TOKEN
@@ -160,7 +164,7 @@ python osint_toolkit.py -t vitalik.eth --crypto --etherscan-key YOUR_KEY
 
 Saved under `reports/` as JSON, TXT, HTML, or Markdown (`-f`). Cases live under `cases/`. Open or delete reports from the TUI **Reports** tab.
 
-Every report includes a **findings ledger** (finding, source, timestamp, method, confidence, evidence, false-positive notes). Hits are scored claims, not proof.
+Every report includes a **findings ledger** (finding, source, timestamp, method, confidence, evidence, false-positive notes). Hits are scored claims, not proof. Sources that could not be checked are listed as `NOT CHECKED`.
 
 ## Help
 

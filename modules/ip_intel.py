@@ -7,6 +7,8 @@ from typing import Any, Dict, Optional
 
 import requests
 
+from modules.asn_intel import ASNIntel
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS, is_safe_host, normalize_ip
 
 
@@ -14,7 +16,7 @@ class IPIntel:
     """Gather open-source intelligence about an IP address."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(DEFAULT_HEADERS)
 
     def analyze(self, target: str) -> Dict[str, Any]:
@@ -83,25 +85,7 @@ class IPIntel:
         return {}
 
     def _asn(self, ip: str) -> Dict[str, Any]:
-        try:
-            r = self.session.get(f"https://api.bgpview.io/ip/{ip}", timeout=12)
-            if r.status_code == 200:
-                data = r.json().get("data") or {}
-                prefixes = data.get("prefixes") or []
-                first = prefixes[0] if prefixes else {}
-                asn = (first.get("asn") or {}) if isinstance(first, dict) else {}
-                return {
-                    "asn": asn.get("asn"),
-                    "name": asn.get("name"),
-                    "description": asn.get("description"),
-                    "country_code": asn.get("country_code"),
-                    "prefix": first.get("prefix"),
-                    "rir": data.get("rir_allocation", {}).get("rir_name") if isinstance(data.get("rir_allocation"), dict) else None,
-                    "source": "bgpview.io",
-                }
-        except (requests.RequestException, ValueError, TypeError):
-            pass
-        return {}
+        return ASNIntel().from_ip(ip)
 
     def _risk_hints(self, result: Dict[str, Any]) -> Dict[str, Any]:
         geo = result.get("geo") or {}

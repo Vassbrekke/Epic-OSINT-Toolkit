@@ -1,13 +1,14 @@
 """Domain Intelligence Module - DNS, Subdomain, WHOIS, SSL analysis"""
 
+import secrets
 import socket
 import ssl
 import subprocess
 import re
 from typing import Dict, List, Optional
-from urllib.parse import urlparse
 import requests
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from modules.http_util import http_get
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     import dns.resolver
@@ -21,9 +22,9 @@ class DomainIntel:
     """Domain intelligence gathering"""
     
     def __init__(self):
-        self.dns_types = ['A', 'AAAA', 'MX', 'NS', 'TXT', 'CNAME', 'SOA', 'PTR']
+        self.dns_types = ['A', 'AAAA', 'MX', 'NS', 'TXT', 'CNAME', 'SOA']
         self.subdomain_wordlist = [
-            'www', 'mail', 'ftp', 'localhost', 'webmail', 'smtp', 'pop', 'ns1', 'webdisk',
+            'www', 'mail', 'ftp', 'webmail', 'smtp', 'pop', 'ns1', 'webdisk',
             'ns2', 'cpanel', 'whm', 'autodiscover', 'autoconfig', 'm', 'imap', 'test',
             'ns', 'blog', 'pop3', 'dev', 'www2', 'admin', 'forum', 'news', 'vpn',
             'ns3', 'mail2', 'new', 'mysql', 'old', 'lists', 'support', 'mobile', 'mx',
@@ -49,156 +50,101 @@ class DomainIntel:
                 pass
             return results
         
-        for record_type in self.dns_types:
-            try:
-                answers = dns.resolver.resolve(domain, record_type)
-                results[record_type] = [str(rdata) for rdata in answers]
-            except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN, dns.exception.DNSException):
-                continue
-            except Exception:
-                pass
+        selectors = ("default", "selector1", "selector2", "google", "k1", "s1", "s2", "dkim")
+        queries = [(domain, t) for t in (*self.dns_types, "DNSKEY", "DS")]
+        queries += [(f"_dmarc.{domain}", "TXT")]
+        queries += [(f"{sel}._domainkey.{domain}", "TXT") for sel in selectors]
+        with ThreadPoolExecutor(max_workers=len(queries)) as pool:
+            answers = dict(zip(queries, pool.map(lambda q: self._query(*q), queries)))
 
-        # Mail authentication records
-        results['email_security'] = self._email_security(domain)
-        results['dnssec'] = self._check_dnssec(domain)
-        
-        try:
-            ip = socket.gethostbyname(domain)
-            results['IP'] = ip
+        for record_type in self.dns_types:
+            if answers[(domain, record_type)]:
+                results[record_type] = answers[(domain, record_type)]
+        dmarc = answers[(f"_dmarc.{domain}", "TXT")]
+        dkim = {sel: " ".join(answers[(f"{sel}._domainkey.{domain}", "TXT")]).strip('"')[:300] for sel in selectors}
+        results["email_security"] = {
+            "spf": next((t.strip('"') for t in results.get("TXT", []) if "v=spf1" in t.lower()), None),
+            "dmarc": " ".join(dmarc).strip('"') or None,
+            "dkim_selectors": {sel: rec for sel, rec in dkim.items() if rec},
+        }
+        dnskey, ds = bool(answers[(domain, "DNSKEY")]), bool(answers[(domain, "DS")])
+        results["dnssec"] = {"enabled": dnskey and ds, "dnskey": dnskey, "ds": ds}
+
+        if results.get("A"):
+            results["IP"] = results["A"][0]
             try:
-                hostname, _, _ = socket.gethostbyaddr(ip)
-                results['PTR'] = hostname
+                results["PTR"] = socket.gethostbyaddr(results["IP"])[0]
             except OSError:
                 pass
-        except OSError:
-            pass
-        
         return results
 
-    def _email_security(self, domain: str) -> Dict:
-        """SPF / DMARC / DKIM selector probes."""
-        out = {"spf": None, "dmarc": None, "dkim_selectors": {}}
-        if not DNS_AVAILABLE:
-            return out
+    @staticmethod
+    def _query(name: str, rtype: str) -> List[str]:
         try:
-            txts = [str(r) for r in dns.resolver.resolve(domain, "TXT")]
-            for t in txts:
-                if "v=spf1" in t.lower():
-                    out["spf"] = t.strip('"')
-        except Exception:
-            pass
-        try:
-            dmarc = [str(r) for r in dns.resolver.resolve(f"_dmarc.{domain}", "TXT")]
-            out["dmarc"] = " ".join(dmarc).strip('"')
-        except Exception:
-            pass
-        for sel in ("default", "selector1", "selector2", "google", "k1", "s1", "s2", "dkim"):
-            try:
-                recs = [str(r) for r in dns.resolver.resolve(f"{sel}._domainkey.{domain}", "TXT")]
-                if recs:
-                    out["dkim_selectors"][sel] = " ".join(recs).strip('"')[:300]
-            except Exception:
-                continue
-        return out
+            return [str(r) for r in dns.resolver.resolve(name, rtype)]
+        except dns.exception.DNSException:
+            return []
 
-    def _check_dnssec(self, domain: str) -> Dict:
-        info = {"enabled": False, "dnskey": False, "ds": False, "rrsig": False}
-        if not DNS_AVAILABLE:
-            return info
-        for rtype, key in (("DNSKEY", "dnskey"), ("DS", "ds"), ("RRSIG", "rrsig")):
-            try:
-                answers = dns.resolver.resolve(domain, rtype)
-                if answers:
-                    info[key] = True
-                    info["enabled"] = True
-            except Exception:
-                pass
-        return info
-    
-    def discover_subdomains(self, domain: str, threads: int = 50) -> List[str]:
-        """Discover subdomains using multiple methods"""
-        subdomains = set()
-        
-        # Method 1: DNS brute force
-        def check_subdomain(subdomain):
-            full_domain = f"{subdomain}.{domain}"
-            try:
-                socket.gethostbyname(full_domain)
-                return full_domain
-            except:
-                return None
-        
-        with ThreadPoolExecutor(max_workers=threads) as executor:
-            futures = [executor.submit(check_subdomain, sub) for sub in self.subdomain_wordlist]
-            for future in as_completed(futures):
-                result = future.result()
-                if result:
-                    subdomains.add(result)
-        
-        # Method 2: Certificate Transparency logs (simulated)
-        # In production, you'd use crt.sh API
+    def discover_subdomains(self, domain: str, threads: int = 50, brute: bool = True) -> List[str]:
+        """Certificate transparency + passive DNS, plus an optional DNS wordlist."""
+        domain = domain.strip().lower()
+        found = set(self._ct_names(domain)) | set(self._hackertarget(domain))
+        if brute:
+            # Wildcard zones answer for every label; ignore hits that only match the wildcard.
+            wildcard = set()
+            for _ in range(3):
+                wildcard |= self._resolve(f"{secrets.token_hex(8)}.{domain}")
+
+            def check(label: str) -> Optional[str]:
+                host = f"{label}.{domain}"
+                return host if self._resolve(host) - wildcard else None
+
+            with ThreadPoolExecutor(max_workers=threads) as pool:
+                found.update(h for h in pool.map(check, set(self.subdomain_wordlist)) if h)
+        return sorted(
+            h for h in found
+            if h.endswith("." + domain) and re.fullmatch(r"[a-z0-9_.\-]+", h)
+        )
+
+    @staticmethod
+    def _resolve(host: str) -> set:
         try:
-            ct_subdomains = self._check_certificate_transparency(domain)
-            subdomains.update(ct_subdomains)
-        except:
-            pass
-        
-        # Method 3: Search engines (simulated)
+            return {info[4][0] for info in socket.getaddrinfo(host, None)}
+        except (OSError, UnicodeError):
+            return set()
+
+    @staticmethod
+    def _ct_names(domain: str) -> List[str]:
+        """Names from certificate transparency: crt.sh, or CertSpotter when it is down."""
         try:
-            search_subdomains = self._search_engines(domain)
-            subdomains.update(search_subdomains)
-        except:
-            pass
-        
-        return sorted(list(subdomains))
-    
-    def _check_certificate_transparency(self, domain: str) -> List[str]:
-        """Check Certificate Transparency logs"""
-        subdomains = []
-        try:
-            # Using crt.sh API
-            from urllib.parse import quote
-            url = f"https://crt.sh/?q={quote('%.' + domain)}&output=json"
-            response = requests.get(url, timeout=15)
-            if response.status_code == 200:
-                data = response.json()
-                for entry in data:
-                    name = entry.get('name_value', '')
-                    for candidate in name.split('\n'):
-                        candidate = candidate.strip().lstrip('*.')
-                        if candidate.endswith(domain) or candidate == domain:
-                            subdomains.append(candidate)
-        except Exception:
-            pass
-        return sorted(set(subdomains))
-    
-    def _search_engines(self, domain: str) -> List[str]:
-        """Passive subdomain sources (HackerTarget + ThreatCrowd-style)."""
-        found = []
-        try:
-            r = requests.get(
-                f"https://api.hackertarget.com/hostsearch/?q={domain}",
-                timeout=15,
-            )
-            if r.status_code == 200 and "error" not in r.text.lower():
-                for line in r.text.splitlines():
-                    host = line.split(",")[0].strip().lower()
-                    if host.endswith(domain):
-                        found.append(host)
-        except requests.RequestException:
+            r = http_get("https://crt.sh/", params={"q": f"%.{domain}", "output": "json"}, timeout=20)
+            if r.status_code == 200:
+                names = "\n".join(str(e.get("name_value") or "") for e in r.json()).split("\n")
+                return [n.strip().lower().removeprefix("*.") for n in names]
+        except (requests.RequestException, ValueError):
             pass
         try:
-            r = requests.get(
-                f"https://crt.sh/?q=%25.{domain}&output=json",
+            r = http_get(
+                "https://api.certspotter.com/v1/issuances",
+                params={"domain": domain, "include_subdomains": "true", "expand": "dns_names"},
                 timeout=20,
             )
-            # already covered by CT; skip duplicate work if fails
             if r.status_code == 200:
-                pass
+                return [n.lower().removeprefix("*.") for c in r.json() for n in c.get("dns_names") or []]
+        except (requests.RequestException, ValueError):
+            pass
+        return []
+
+    @staticmethod
+    def _hackertarget(domain: str) -> List[str]:
+        try:
+            r = http_get("https://api.hackertarget.com/hostsearch/", params={"q": domain}, timeout=15)
+            if r.status_code == 200:
+                return [line.split(",")[0].strip().lower() for line in r.text.splitlines() if "," in line]
         except requests.RequestException:
             pass
-        return list(set(found))
-    
+        return []
+
     def get_whois(self, domain: str) -> Dict:
         """Get WHOIS information"""
         whois_info = {}

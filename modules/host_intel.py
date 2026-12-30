@@ -1,23 +1,25 @@
-"""Optional internet-wide host intel (Shodan / Censys) — API key gated."""
+"""Internet-wide host intel — Shodan InternetDB (no key), Shodan / Censys (keyed)."""
 
 from __future__ import annotations
 
+import socket
 from typing import Any, Dict, Optional
 
 import requests
 
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS, is_safe_host, normalize_ip
 
 
 class HostIntel:
-    """Shodan + Censys lookups when API keys are configured."""
+    """InternetDB always; Shodan + Censys when API keys are configured."""
 
     def __init__(self, shodan_key: Optional[str] = None, censys_id: Optional[str] = None,
                  censys_secret: Optional[str] = None):
         self.shodan_key = (shodan_key or "").strip() or None
         self.censys_id = (censys_id or "").strip() or None
         self.censys_secret = (censys_secret or "").strip() or None
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(DEFAULT_HEADERS)
 
     def analyze(self, target: str) -> Dict[str, Any]:
@@ -26,7 +28,7 @@ class HostIntel:
         if not is_safe_host(host if not ip else ip):
             return {"error": "Blocked or invalid target", "target": target}
 
-        out: Dict[str, Any] = {"target": target, "ip": ip or host, "shodan": None, "censys": None}
+        out: Dict[str, Any] = {"target": target, "ip": ip or host, "internetdb": self._internetdb(ip or host)}
         if self.shodan_key:
             out["shodan"] = self._shodan(ip or host)
         else:
@@ -36,6 +38,20 @@ class HostIntel:
         else:
             out["censys"] = {"skipped": True, "reason": "No Censys credentials"}
         return out
+
+    def _internetdb(self, host: str) -> Dict[str, Any]:
+        """Known open ports, hostnames and CVEs without touching the target."""
+        try:
+            ip = normalize_ip(host) or socket.gethostbyname(host)
+            r = self.session.get(f"https://internetdb.shodan.io/{ip}", timeout=15)
+            if r.status_code == 404:
+                return {"ip": ip, "note": "No data for this IP"}
+            if r.status_code != 200:
+                return {"error": f"HTTP {r.status_code}"}
+            data = r.json()
+            return {k: data.get(k) for k in ("ip", "ports", "hostnames", "vulns", "tags", "cpes")}
+        except (OSError, ValueError) as exc:
+            return {"error": str(exc)}
 
     def _shodan(self, ip: str) -> Dict[str, Any]:
         try:

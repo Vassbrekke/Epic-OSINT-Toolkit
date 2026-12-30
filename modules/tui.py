@@ -265,7 +265,7 @@ MODULE_HELP: Dict[str, str] = {
         "Atlassian, and similar SaaS tenants — useful cloud recon."
     ),
     "companybiz": (
-        "Looks up company registries (OpenCorporates), SEC EDGAR tickers, and "
+        "Looks up company registries (GLEIF), SEC EDGAR tickers, and "
         "public filing / business search pivots. Distinct from employee discovery."
     ),
     "person": (
@@ -369,7 +369,7 @@ MODULE_HELP: Dict[str, str] = {
         "what services are listening and how they identify themselves."
     ),
     "host": (
-        "Queries Shodan/Censys (API keys required) for internet-wide host intel: "
+        "Queries Shodan InternetDB (no key) and Shodan/Censys (API keys) for internet-wide host intel: "
         "open services, banners, and historical exposure."
     ),
     "employees": (
@@ -1359,29 +1359,24 @@ class EpicTUI:
                 self._active_module = None
 
     def _apply_api_keys(self) -> None:
+        from modules.github_intel import GitHubIntel
         from modules.host_intel import HostIntel
         from modules.paste_intel import PasteIntel
         from modules.email_intel import EmailIntel
         from modules.ioc_intel import IOCIntel
         from modules.crypto_intel import CryptoIntel
         from modules.http_util import set_rate_limit
-        tok = self.settings.get("github_token") or None
-        if tok:
-            self.toolkit.github_token = tok
-            self.toolkit.paste_intel = PasteIntel(github_token=tok)
-            self.toolkit.email_intel = EmailIntel(github_token=tok)
+        # Keys from the environment / CLI apply too, but are never shown in the form
+        keys = {k: self.settings.get(k) or v for k, v in self.toolkit.keys.items()}
+        tok = keys["github_token"]
+        self.toolkit.github_intel = GitHubIntel(token=tok)
+        self.toolkit.paste_intel = PasteIntel(github_token=tok)
+        self.toolkit.email_intel = EmailIntel(github_token=tok)
         self.toolkit.host_intel = HostIntel(
-            shodan_key=self.settings.get("shodan_key") or None,
-            censys_id=self.settings.get("censys_id") or None,
-            censys_secret=self.settings.get("censys_secret") or None,
+            shodan_key=keys["shodan_key"], censys_id=keys["censys_id"], censys_secret=keys["censys_secret"],
         )
-        self.toolkit.ioc_intel = IOCIntel(
-            vt_key=self.settings.get("vt_key") or None,
-            otx_key=self.settings.get("otx_key") or None,
-        )
-        self.toolkit.crypto_intel = CryptoIntel(
-            etherscan_key=self.settings.get("etherscan_key") or None,
-        )
+        self.toolkit.ioc_intel = IOCIntel(vt_key=keys["vt_key"], otx_key=keys["otx_key"])
+        self.toolkit.crypto_intel = CryptoIntel(etherscan_key=keys["etherscan_key"])
         try:
             rl = float(self.settings.get("rate_limit") or 0)
             if rl > 0:
@@ -1673,7 +1668,7 @@ class EpicTUI:
         opts = self._toggle_options("Employee Intel", EMPLOYEE_OPTS, extras)
         if not opts:
             return
-        opts["hibp_api_key"] = opts.get("hibp_api_key") or None
+        opts["hibp_api_key"] = opts.get("hibp_api_key") or self.toolkit.keys["hibp_api_key"]
         try:
             data = self._run_with_spinner(f"Company -> {target}", lambda: self.toolkit.analyze_company(target, opts))
             self._show_results(self._wrap(target, "company", {"company": data}))
@@ -2104,11 +2099,11 @@ class EpicTUI:
 
     @staticmethod
     def _wrap(target: str, scan_type: str, results: Dict) -> Dict:
-        from datetime import datetime
+        from datetime import datetime, timezone
         return {
             "target": target,
             "scan_type": scan_type,
-            "timestamp": datetime.now().strftime("%Y%m%d_%H%M%S"),
+            "timestamp": datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S"),
             "results": results,
         }
 

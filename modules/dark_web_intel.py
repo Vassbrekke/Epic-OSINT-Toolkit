@@ -1,9 +1,9 @@
 """Dark Web Intelligence Module - Tor/.onion domain crawling and analysis"""
 
-import requests
+from modules.http_util import SafeSession, http_get
 import re
-from typing import Dict, List, Optional, Set
-from urllib.parse import urljoin, urlparse
+from typing import Dict, List, Optional
+from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 import time
 
@@ -17,7 +17,7 @@ class DarkWebIntel:
         self.headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         }
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(self.headers)
         
         if use_tor:
@@ -254,11 +254,12 @@ class DarkWebIntel:
         if not q or len(q) > 100:
             return results
         try:
-            from urllib.parse import quote
-            # Ahmia clearnet search
-            url = f"https://ahmia.fi/search/?q={quote(q)}"
-            # Use a plain session (not Tor) for clearnet index
-            r = requests.get(url, headers=self.headers, timeout=20)
+            # Ahmia rejects searches without the hidden token from its own form.
+            # Plain session (not Tor): this is the clearnet index.
+            home = http_get("https://ahmia.fi/", headers=self.headers, timeout=20)
+            token = BeautifulSoup(home.text, "html.parser").select_one("#searchForm input[type=hidden]")
+            params = {"q": q, **({token["name"]: token.get("value", "")} if token else {})}
+            r = http_get("https://ahmia.fi/search/", params=params, headers=self.headers, timeout=20)
             if r.status_code == 200:
                 soup = BeautifulSoup(r.text, "html.parser")
                 for a in soup.select("a"):

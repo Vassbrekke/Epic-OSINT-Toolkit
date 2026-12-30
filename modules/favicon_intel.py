@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS, is_safe_url
 
 
@@ -57,7 +58,7 @@ class FaviconIntel:
     """Fetch site favicon and compute Shodan-style hash."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(DEFAULT_HEADERS)
 
     def analyze(self, target: str) -> Dict[str, Any]:

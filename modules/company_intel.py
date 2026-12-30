@@ -7,8 +7,8 @@ from typing import Any, Dict, List
 from urllib.parse import quote
 
 import requests
+from modules.http_util import SafeSession, rotate_headers
 
-from modules.http_util import pace, rotate_headers
 
 _COMPANY_RE = re.compile(r"^[\w\s.&'\-]{2,120}$", re.UNICODE)
 
@@ -17,7 +17,7 @@ class CompanyIntel:
     """Enrich a company name via free public registries + search pivots."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(rotate_headers())
 
     def analyze(self, company: str) -> Dict[str, Any]:
@@ -27,48 +27,46 @@ class CompanyIntel:
 
         out: Dict[str, Any] = {
             "company": name,
-            "opencorporates": [],
+            "gleif": self._gleif(name),
             "sec_edgar": [],
             "pivots": self._pivots(name),
         }
-
-        oc = self._opencorporates(name)
-        if oc is not None:
-            out["opencorporates"] = oc
 
         sec = self._sec_edgar(name)
         if sec is not None:
             out["sec_edgar"] = sec
 
-        out["hit_count"] = len(out["opencorporates"]) + len(out["sec_edgar"])
+        out["hit_count"] = len(out["gleif"]) + len(out["sec_edgar"])
         return out
 
-    def _opencorporates(self, name: str) -> List[Dict[str, Any]]:
+    def _gleif(self, name: str) -> List[Dict[str, Any]]:
+        """Global legal-entity register (LEI) — free, no key."""
         hits: List[Dict[str, Any]] = []
         try:
-            pace()
             r = self.session.get(
-                "https://api.opencorporates.com/v0.4/companies/search",
-                params={"q": name, "per_page": 10},
-                headers=rotate_headers({"Accept": "application/json"}),
+                "https://api.gleif.org/api/v1/lei-records",
+                params={"filter[entity.legalName]": name, "page[size]": 15},
                 timeout=20,
             )
             if r.status_code != 200:
                 return hits
-            data = r.json()
-            companies = ((data.get("results") or {}).get("companies")) or []
-            for item in companies[:10]:
-                c = item.get("company") or {}
+            for item in r.json().get("data") or []:
+                ent = (item.get("attributes") or {}).get("entity") or {}
+                legal = (ent.get("legalName") or {}).get("name") or ""
+                addr = ent.get("legalAddress") or {}
+                ll, nl = legal.lower(), name.lower()
                 hits.append({
-                    "name": c.get("name"),
-                    "company_number": c.get("company_number"),
-                    "jurisdiction": c.get("jurisdiction_code"),
-                    "incorporation_date": c.get("incorporation_date"),
-                    "dissolution_date": c.get("dissolution_date"),
-                    "company_type": c.get("company_type"),
-                    "current_status": c.get("current_status"),
-                    "registered_address": (c.get("registered_address_in_full") or "")[:200] or None,
-                    "opencorporates_url": c.get("opencorporates_url"),
+                    "name": legal,
+                    "confidence": "high" if ll == nl else "medium" if ll.startswith(nl + " ") else "low",
+                    "lei": item.get("id"),
+                    "company_number": ent.get("registeredAs"),
+                    "jurisdiction": ent.get("jurisdiction"),
+                    "current_status": ent.get("status"),
+                    "registered_address": ", ".join(
+                        str(x) for x in [*(addr.get("addressLines") or []), addr.get("postalCode"),
+                                         addr.get("city"), addr.get("country")] if x
+                    ),
+                    "gleif_url": f"https://search.gleif.org/#/record/{item.get('id')}",
                 })
         except (requests.RequestException, ValueError, TypeError):
             pass
@@ -79,7 +77,6 @@ class CompanyIntel:
         needle = name.lower()
         hits: List[Dict[str, Any]] = []
         try:
-            pace()
             r = self.session.get(
                 "https://www.sec.gov/files/company_tickers.json",
                 headers=rotate_headers({

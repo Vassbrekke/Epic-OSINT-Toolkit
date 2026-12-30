@@ -1,13 +1,10 @@
 """URL Hunter Module - Find exposed URLs via shortener services (URLTeam archive search)"""
 
-import requests
+from modules.http_util import SafeSession, http_get
 import re
-import os
-import json
 import gzip
 import tarfile
-from typing import Dict, List, Optional, Set
-from urllib.parse import urlparse
+from typing import Dict, List, Optional
 from pathlib import Path
 from datetime import datetime, timedelta
 
@@ -109,8 +106,8 @@ class URLHunter:
         # Try to download from Archive.org
         # Note: This is a placeholder - actual URLTeam archives are on Archive.org
         # and may require specific identifiers
-        print(f"    [*] Archive not found locally. Download would be needed from Archive.org")
-        print(f"    [*] For production use, download archives manually or via torrent")
+        print("    [*] Archive not found locally. Download would be needed from Archive.org")
+        print("    [*] For production use, download archives manually or via torrent")
         print(f"    [*] Place archives in: {self.archive_dir}")
         
         return None
@@ -257,11 +254,11 @@ class URLHunter:
     def expand_short_url(self, short_url: str) -> Optional[str]:
         """Expand a shortened URL to get the full URL"""
         try:
-            response = requests.head(short_url, allow_redirects=True, timeout=10, headers=self.headers)
+            response = SafeSession().head(short_url, allow_redirects=True, timeout=10, headers=self.headers)
             return response.url
         except:
             try:
-                response = requests.get(short_url, allow_redirects=True, timeout=10, headers=self.headers)
+                response = http_get(short_url, allow_redirects=True, timeout=10, headers=self.headers)
                 return response.url
             except:
                 return None

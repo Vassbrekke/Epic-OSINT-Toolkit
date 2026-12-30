@@ -1,99 +1,71 @@
-"""ASN / netblock intelligence via BGPView."""
+"""ASN / netblock intelligence via RIPEstat (free, no key, global coverage)."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 
 import requests
 
-from modules.net_util import DEFAULT_HEADERS, is_safe_host, normalize_ip
+from modules.http_util import SafeSession
+from modules.net_util import is_safe_host, normalize_ip
 
 
 class ASNIntel:
-    """Expand IP → ASN → prefixes / related netblocks."""
+    """Expand IP → ASN → prefixes / neighbouring networks."""
 
     def __init__(self):
-        self.session = requests.Session()
-        self.session.headers.update(DEFAULT_HEADERS)
+        self.session = SafeSession()
 
     def analyze(self, target: str) -> Dict[str, Any]:
         ip = normalize_ip(target)
-        asn_num: Optional[int] = None
         out: Dict[str, Any] = {"target": target, "ip": ip}
-
         if ip:
             if not is_safe_host(ip):
                 return {"error": "Private/reserved IP blocked", "target": target}
-            out.update(self._from_ip(ip))
-            asn_num = out.get("asn")
+            out.update(self.from_ip(ip))
         else:
-            # treat as ASN number or AS123
             raw = target.strip().upper().removeprefix("AS")
-            if raw.isdigit():
-                asn_num = int(raw)
-                out["asn"] = asn_num
-            else:
+            if not raw.isdigit():
                 return {"error": "Provide IP or ASN (e.g. AS15169)", "target": target}
+            out["asn"] = int(raw)
+        asn = out.get("asn")
+        if not asn:
+            return out
 
-        if asn_num:
-            out["prefixes"] = self._prefixes(asn_num)
-            out["peers"] = self._peers(asn_num)
-            out["upstreams"] = self._upstreams(asn_num)
+        try:
+            out["asn_name"] = self._query("as-overview", f"AS{asn}").get("holder")
+            prefixes = self._query("announced-prefixes", f"AS{asn}").get("prefixes") or []
+            out["prefix_count"] = len(prefixes)
+            out["prefixes"] = [{"prefix": p.get("prefix")} for p in prefixes[:40]]
+            # RIPEstat: "left" sits towards the wider internet (upstream), "right" is downstream.
+            neighbours = self._query("asn-neighbours", f"AS{asn}").get("neighbours") or []
+            neighbours.sort(key=lambda n: -(n.get("power") or 0))
+            for key, side in (("upstreams", "left"), ("downstreams", "right"), ("peers", "uncertain")):
+                out[key] = [{"asn": n.get("asn")} for n in neighbours if n.get("type") == side][:15]
+        except (requests.RequestException, ValueError) as exc:
+            out["error"] = f"Incomplete ASN data: {exc}"
         return out
 
-    def _from_ip(self, ip: str) -> Dict[str, Any]:
+    def from_ip(self, ip: str) -> Dict[str, Any]:
+        """Announcing ASN and prefix for an IP."""
         try:
-            r = self.session.get(f"https://api.bgpview.io/ip/{ip}", timeout=15)
-            if r.status_code != 200:
-                return {"error": f"HTTP {r.status_code}"}
-            data = (r.json() or {}).get("data") or {}
-            prefixes = data.get("prefixes") or []
-            first = prefixes[0] if prefixes else {}
-            asn = (first.get("asn") or {}) if isinstance(first, dict) else {}
-            return {
-                "asn": asn.get("asn"),
-                "asn_name": asn.get("name"),
-                "asn_description": asn.get("description"),
-                "asn_country": asn.get("country_code"),
-                "prefix": first.get("prefix"),
-                "rir": (data.get("rir_allocation") or {}).get("rir_name"),
-                "related_prefixes": [p.get("prefix") for p in prefixes[:20] if p.get("prefix")],
-            }
-        except (requests.RequestException, ValueError, TypeError) as exc:
+            data = self._query("prefix-overview", ip)
+        except (requests.RequestException, ValueError) as exc:
             return {"error": str(exc)}
+        asns = data.get("asns") or [{}]
+        return {
+            "asn": asns[0].get("asn"),
+            "asn_name": asns[0].get("holder"),
+            "prefix": data.get("resource") if data.get("announced") else None,
+            "source": "stat.ripe.net",
+        }
 
-    def _prefixes(self, asn: int) -> List[Dict[str, Any]]:
-        try:
-            r = self.session.get(f"https://api.bgpview.io/asn/{asn}/prefixes", timeout=20)
-            if r.status_code != 200:
-                return []
-            data = (r.json() or {}).get("data") or {}
-            ipv4 = data.get("ipv4_prefixes") or []
-            return [
-                {"prefix": p.get("prefix"), "name": p.get("name"), "country": p.get("country_code")}
-                for p in ipv4[:40]
-            ]
-        except (requests.RequestException, ValueError):
-            return []
-
-    def _peers(self, asn: int) -> List[Dict[str, Any]]:
-        try:
-            r = self.session.get(f"https://api.bgpview.io/asn/{asn}/peers", timeout=15)
-            if r.status_code != 200:
-                return []
-            data = (r.json() or {}).get("data") or {}
-            peers = (data.get("ipv4_peers") or [])[:15]
-            return [{"asn": p.get("asn"), "name": p.get("name"), "country": p.get("country_code")} for p in peers]
-        except (requests.RequestException, ValueError):
-            return []
-
-    def _upstreams(self, asn: int) -> List[Dict[str, Any]]:
-        try:
-            r = self.session.get(f"https://api.bgpview.io/asn/{asn}/upstreams", timeout=15)
-            if r.status_code != 200:
-                return []
-            data = (r.json() or {}).get("data") or {}
-            ups = (data.get("ipv4_upstreams") or [])[:10]
-            return [{"asn": p.get("asn"), "name": p.get("name")} for p in ups]
-        except (requests.RequestException, ValueError):
-            return []
+    def _query(self, call: str, resource: str) -> Dict[str, Any]:
+        r = self.session.get(
+            f"https://stat.ripe.net/data/{call}/data.json",
+            params={"resource": resource, "sourceapp": "epic-osint-toolkit"},
+            timeout=25,
+        )
+        if r.status_code != 200:
+            raise ValueError(f"stat.ripe.net {call}: HTTP {r.status_code}")
+        return r.json().get("data") or {}

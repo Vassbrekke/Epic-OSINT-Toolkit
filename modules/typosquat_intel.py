@@ -126,8 +126,6 @@ class TyposquatIntel:
 
     @staticmethod
     def _resolve(host: str) -> Dict[str, Any]:
-        if not is_safe_host(host):
-            return {"domain": host, "ips": []}
         ips: List[str] = []
         try:
             for info in socket.getaddrinfo(host, None):

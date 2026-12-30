@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import secrets
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote, urlparse
@@ -11,6 +12,7 @@ from urllib.parse import quote, urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from modules.http_util import http_get
 from modules.net_util import DEFAULT_HEADERS
 from modules.result_quality import (
     CONF_CONFIRMED,
@@ -211,7 +213,7 @@ class SocialIntel:
             return {}
         results: Dict = {}
 
-        def check(platform: str, template: str) -> tuple:
+        def check(platform: str, template: str, username: str = username) -> tuple:
             rules = _PLATFORM_RULES.get(platform, {})
             if rules.get("skip"):
                 return platform, {
@@ -240,7 +242,7 @@ class SocialIntel:
                 if platform == "pypi":
                     return platform, self._check_pypi(username, url)
 
-                r = requests.get(
+                r = http_get(
                     url,
                     headers=self.headers,
                     timeout=8,
@@ -271,6 +273,16 @@ class SocialIntel:
             for fut in as_completed(futs):
                 platform, data = fut.result()
                 results[platform] = data
+
+            # Control probe: a site that also "finds" a random username proves nothing.
+            control = "zq" + secrets.token_hex(5)
+            hits = [p for p, d in results.items()
+                    if d.get("exists") is True and d.get("confidence") in (CONF_HIGH, CONF_MEDIUM)]
+            for platform, data in pool.map(lambda p: check(p, self.platforms[p], control), hits):
+                if data.get("exists") is True:
+                    results[platform].update(confidence=CONF_LOW, reason="site_accepts_any_username")
+                elif data.get("exists") is None:
+                    results[platform].update(confidence=CONF_LOW, reason="control_probe_failed")
         return results
 
     def _decide_exists(
@@ -405,7 +417,7 @@ class SocialIntel:
 
     def _check_github(self, username: str, url: str) -> Dict:
         try:
-            r = requests.get(
+            r = http_get(
                 f"https://api.github.com/users/{quote(username)}",
                 headers=self.headers,
                 timeout=8,
@@ -448,7 +460,7 @@ class SocialIntel:
 
     def _check_gitlab(self, username: str, url: str) -> Dict:
         try:
-            r = requests.get(
+            r = http_get(
                 "https://gitlab.com/api/v4/users",
                 params={"username": username},
                 headers=self.headers,
@@ -492,7 +504,7 @@ class SocialIntel:
 
     def _check_reddit(self, username: str, url: str) -> Dict:
         try:
-            r = requests.get(
+            r = http_get(
                 f"https://www.reddit.com/user/{quote(username)}/about.json",
                 headers={**self.headers, "Accept": "application/json"},
                 timeout=8,
@@ -544,7 +556,7 @@ class SocialIntel:
 
     def _check_hn(self, username: str, url: str) -> Dict:
         try:
-            r = requests.get(
+            r = http_get(
                 f"https://hacker-news.firebaseio.com/v0/user/{quote(username)}.json",
                 headers=self.headers,
                 timeout=8,
@@ -584,7 +596,7 @@ class SocialIntel:
 
     def _check_keybase(self, username: str, url: str) -> Dict:
         try:
-            r = requests.get(
+            r = http_get(
                 "https://keybase.io/_/api/1.0/user/lookup.json",
                 params={"usernames": username},
                 headers=self.headers,
@@ -627,7 +639,7 @@ class SocialIntel:
 
     def _check_dockerhub(self, username: str, url: str) -> Dict:
         try:
-            r = requests.get(
+            r = http_get(
                 f"https://hub.docker.com/v2/users/{quote(username)}/",
                 headers=self.headers,
                 timeout=8,
@@ -667,7 +679,7 @@ class SocialIntel:
 
     def _check_npm(self, username: str, url: str) -> Dict:
         try:
-            r = requests.get(
+            r = http_get(
                 f"https://registry.npmjs.org/-/user/org.couchdb.user:{quote(username)}",
                 headers=self.headers,
                 timeout=8,
@@ -707,7 +719,7 @@ class SocialIntel:
 
     def _check_pypi(self, username: str, url: str) -> Dict:
         try:
-            r = requests.get(url, headers=self.headers, timeout=8, allow_redirects=True)
+            r = http_get(url, headers=self.headers, timeout=8, allow_redirects=True)
             if r.status_code == 404:
                 return {
                     "url": url,
@@ -770,7 +782,7 @@ class SocialIntel:
             })
 
         try:
-            r = requests.get(
+            r = http_get(
                 f"https://api.github.com/users/{quote(username)}",
                 headers=self.headers,
                 timeout=8,
@@ -780,7 +792,7 @@ class SocialIntel:
                 if data.get("email"):
                     add(data["email"], "github_profile", CONF_CONFIRMED)
                 # public events
-                er = requests.get(
+                er = http_get(
                     f"https://api.github.com/users/{quote(username)}/events/public",
                     headers=self.headers,
                     timeout=10,
@@ -835,7 +847,7 @@ class SocialIntel:
         if found:
             associated.append({"source": "platform_matrix", "accounts": found})
         try:
-            r = requests.get(
+            r = http_get(
                 f"https://api.github.com/users/{quote(username)}",
                 headers=self.headers,
                 timeout=8,
@@ -851,7 +863,7 @@ class SocialIntel:
                             "url": val if str(val).startswith("http") else f"https://{val}",
                             "confidence": CONF_HIGH,
                         })
-                orgs = requests.get(
+                orgs = http_get(
                     f"https://api.github.com/users/{quote(username)}/orgs",
                     headers=self.headers,
                     timeout=8,
@@ -921,7 +933,7 @@ class SocialIntel:
         if not url:
             return info
         try:
-            r = requests.get(url, headers=self.headers, timeout=8)
+            r = http_get(url, headers=self.headers, timeout=8)
             info["info"]["status_code"] = r.status_code
             exists, conf, reason = self._decide_exists(platform, username, url, r)
             info["exists"] = exists
@@ -942,7 +954,7 @@ class SocialIntel:
             info["info"]["error"] = str(exc)
         if platform == "github":
             try:
-                r = requests.get(
+                r = http_get(
                     f"https://api.github.com/users/{quote(username)}",
                     headers=self.headers,
                     timeout=8,

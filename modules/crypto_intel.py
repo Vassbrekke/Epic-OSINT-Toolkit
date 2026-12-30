@@ -13,8 +13,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import requests
+from modules.http_util import SafeSession, rotate_headers
 
-from modules.http_util import pace, rotate_headers
 
 # Allowlisted public explorer / RPC hosts only (SSRF-safe).
 _ALLOWED_HOSTS = frozenset({
@@ -197,7 +197,7 @@ class CryptoIntel:
 
     def __init__(self, etherscan_key: Optional[str] = None):
         self.etherscan_key = (etherscan_key or "").strip() or None
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(rotate_headers({"Accept": "application/json"}))
 
     @staticmethod
@@ -935,7 +935,6 @@ class CryptoIntel:
             if not self._host_ok("https://arweave.net/"):
                 return data
             try:
-                pace()
                 r = self.session.get(
                     f"https://arweave.net/wallet/{quote(addr, safe='')}/balance",
                     timeout=20,
@@ -1053,7 +1052,6 @@ class CryptoIntel:
         if not self._host_ok(url):
             return {"error": "Host not allowlisted"}
         try:
-            pace()
             r = self.session.get(url, headers=rotate_headers({"Accept": "application/json"}), timeout=20)
             if r.status_code != 200:
                 return {"error": f"HTTP {r.status_code}", "body": r.text[:200]}
@@ -1065,7 +1063,6 @@ class CryptoIntel:
         if not self._host_ok(url):
             return {"error": "Host not allowlisted"}
         try:
-            pace()
             r = self.session.post(
                 url,
                 json=payload,

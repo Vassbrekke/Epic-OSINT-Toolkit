@@ -13,58 +13,52 @@ UA = (
 )
 DEFAULT_HEADERS = {"User-Agent": UA, "Accept": "text/html,application/json,*/*"}
 
-_PRIVATE = (
-    ipaddress.ip_network("0.0.0.0/8"),
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("fc00::/7"),
-    ipaddress.ip_network("fe80::/10"),
-)
+_ONION = re.compile(r"^(?:[a-z0-9-]+\.)*(?:[a-z2-7]{16}|[a-z2-7]{56})\.onion$")
+
+
+def _is_public_ip(value: str) -> bool:
+    ip = ipaddress.ip_address(value.split("%")[0])
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_global and not ip.is_multicast
 
 
 def is_safe_host(host: str) -> bool:
-    """Reject empty, localhost names, and private/link-local IPs."""
+    """Reject empty, local-only and .onion names, and any non-public IP."""
     if not host or len(host) > 253:
         return False
-    h = host.strip("[]").lower()
-    if h in ("localhost", "metadata.google.internal") or h.endswith(".local"):
+    h = host.strip("[]").lower().rstrip(".")
+    if h == "localhost" or h.endswith((".localhost", ".local", ".internal", ".lan", ".onion")):
         return False
     try:
-        ip = ipaddress.ip_address(h)
-        return not any(ip in net for net in _PRIVATE)
+        return _is_public_ip(h)
     except ValueError:
-        # hostname — resolve and reject if any private A/AAAA
-        try:
-            infos = socket.getaddrinfo(h, None)
-        except socket.gaierror:
-            # Unresolved: allow FQDN-shaped hosts (request will fail later);
-            # still block localhost-style names above.
-            return "." in h and not h.endswith((".local", ".internal", ".lan"))
-        for info in infos:
-            try:
-                ip = ipaddress.ip_address(info[4][0])
-                if any(ip in net for net in _PRIVATE):
-                    return False
-            except ValueError:
-                continue
-        return True
+        pass
+    try:
+        infos = socket.getaddrinfo(h, None)
+    except (socket.gaierror, UnicodeError):
+        # Unresolved: allow FQDN-shaped hosts (the request itself will fail later)
+        return "." in h
+    return all(_is_public_ip(info[4][0]) for info in infos)
 
 
-def is_safe_url(url: str, allow_onion: bool = False) -> bool:
+def is_safe_url(url: str) -> bool:
     try:
         p = urlparse(url)
-    except Exception:
+        return p.scheme in ("http", "https") and is_safe_host(p.hostname or "")
+    except ValueError:
         return False
-    if p.scheme not in ("http", "https"):
+
+
+def is_tor_url(url: str) -> bool:
+    """URLs a Tor session may fetch: onion services and the Tor project's own check."""
+    try:
+        p = urlparse(url)
+        host = (p.hostname or "").lower()
+    except ValueError:
         return False
-    host = p.hostname or ""
-    if allow_onion and host.endswith(".onion"):
-        return bool(re.match(r"^[a-z2-7]{16,56}\.onion$", host))
-    return is_safe_host(host)
+    return p.scheme in ("http", "https") and (
+        host == "check.torproject.org" or bool(_ONION.match(host))
+    )
 
 
 def normalize_ip(value: str) -> Optional[str]:

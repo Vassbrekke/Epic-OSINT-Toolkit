@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 import requests
 
-from modules.http_util import pace, rotate_headers
+from modules.http_util import SafeSession, rotate_headers
 from modules.net_util import is_safe_host, normalize_ip
 
 
@@ -15,7 +15,7 @@ class PassiveDNSIntel:
     """Best-effort passive DNS via HackerTarget + crt.sh co-occurrence."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(rotate_headers())
 
     def lookup(self, target: str) -> Dict[str, Any]:
@@ -31,7 +31,6 @@ class PassiveDNSIntel:
     def _by_host(self, host: str) -> Dict[str, Any]:
         history: List[Dict[str, str]] = []
         try:
-            pace()
             r = self.session.get(
                 f"https://api.hackertarget.com/dnslookup/?q={quote(host)}",
                 timeout=15,
@@ -58,7 +57,6 @@ class PassiveDNSIntel:
     def _by_ip(self, ip: str) -> Dict[str, Any]:
         hosts = self._ptr_hosts(ip)
         try:
-            pace()
             r = self.session.get(
                 f"https://api.hackertarget.com/reverseiplookup/?q={quote(ip)}",
                 timeout=20,

@@ -1,9 +1,7 @@
 """GitHub Intelligence Module - GitHub user and repository analysis"""
 
-import requests
-import re
+from modules.http_util import http_get
 from typing import Dict, List, Optional
-from datetime import datetime
 
 
 class GitHubIntel:
@@ -23,7 +21,7 @@ class GitHubIntel:
         """Get GitHub user profile"""
         try:
             url = f"{self.base_url}/users/{username}"
-            response = requests.get(url, headers=self.headers, timeout=10)
+            response = http_get(url, headers=self.headers, timeout=10)
             
             if response.status_code == 200:
                 data = response.json()
@@ -63,7 +61,7 @@ class GitHubIntel:
             page = 1
             while len(repos) < limit:
                 params['page'] = page
-                response = requests.get(url, headers=self.headers, params=params, timeout=10)
+                response = http_get(url, headers=self.headers, params=params, timeout=10)
                 
                 if response.status_code != 200:
                     break
@@ -115,7 +113,7 @@ class GitHubIntel:
         # Try to find email in commits
         try:
             url = f"{self.base_url}/users/{username}/events/public"
-            response = requests.get(url, headers=self.headers, timeout=10)
+            response = http_get(url, headers=self.headers, timeout=10)
             
             if response.status_code == 200:
                 events = response.json()
@@ -131,11 +129,7 @@ class GitHubIntel:
         except:
             pass
         
-        # Try to construct email from username
-        # Common patterns: username@users.noreply.github.com
-        email = f"{username}@users.noreply.github.com"
-        
-        return email
+        return None
     
     def get_creation_date(self, username: str) -> Optional[str]:
         """Get account creation date"""
@@ -148,7 +142,7 @@ class GitHubIntel:
         
         try:
             url = f"{self.base_url}/users/{username}/orgs"
-            response = requests.get(url, headers=self.headers, timeout=10)
+            response = http_get(url, headers=self.headers, timeout=10)
             
             if response.status_code == 200:
                 data = response.json()

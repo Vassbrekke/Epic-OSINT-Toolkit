@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import requests
 
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]$")
@@ -18,7 +19,7 @@ class BucketIntel:
     """Probe common public cloud bucket naming patterns."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession(probe=True)
         self.session.headers.update(DEFAULT_HEADERS)
 
     def hunt(self, name: str, threads: int = 20) -> Dict[str, Any]:
@@ -79,15 +80,15 @@ class BucketIntel:
 
                 if status == 200:
                     # listing XML / HTML directory
-                    public = ("listbucketresult" in low) or ("<html" not in low and len(body) > 0) or ("contents" in low)
+                    listing = "listbucketresult" in low
                     return {
                         "provider": provider,
                         "bucket": item["bucket"],
                         "url": url,
                         "status": status,
-                        "public_list": public or True,
+                        "public_list": listing,
                         "exists_hint": True,
-                        "confidence": "high" if "listbucketresult" in low else "medium",
+                        "confidence": "high" if listing else "medium",
                     }
                 if status == 403:
                     # S3 403 AccessDenied usually means the bucket exists
@@ -125,6 +126,11 @@ class BucketIntel:
                 res = fut.result()
                 if res:
                     found.append(res)
+
+        # The bucket exists, but a matching name does not prove the target owns it
+        for f in found:
+            if f["confidence"] == "high":
+                f["confidence"] = "medium"
 
         found.sort(key=lambda x: (
             0 if x.get("confidence") == "high" else 1 if x.get("confidence") == "medium" else 2,

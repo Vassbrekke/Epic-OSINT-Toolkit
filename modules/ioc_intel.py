@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 import requests
 
-from modules.http_util import rotate_headers
+from modules.http_util import SafeSession, rotate_headers
 from modules.net_util import is_safe_host, normalize_ip
 
 
@@ -17,7 +17,7 @@ class IOCIntel:
     def __init__(self, vt_key: Optional[str] = None, otx_key: Optional[str] = None):
         self.vt_key = (vt_key or "").strip() or None
         self.otx_key = (otx_key or "").strip() or None
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(rotate_headers())
 
     def enrich(self, indicator: str) -> Dict[str, Any]:

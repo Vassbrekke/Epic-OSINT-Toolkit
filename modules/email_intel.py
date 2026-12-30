@@ -16,6 +16,7 @@ try:
 except ImportError:
     DNS_AVAILABLE = False
 
+from modules.http_util import http_get
 from modules.net_util import DEFAULT_HEADERS, is_safe_host, is_safe_url
 
 
@@ -24,8 +25,10 @@ class EmailIntel:
 
     def __init__(self, github_token: Optional[str] = None):
         self.headers = dict(DEFAULT_HEADERS)
+        # Kept separate: self.headers also goes to the target's own website.
+        self.github_headers = dict(DEFAULT_HEADERS)
         if github_token:
-            self.headers["Authorization"] = f"Bearer {github_token}"
+            self.github_headers["Authorization"] = f"Bearer {github_token}"
         self.common_patterns = [
             "admin", "administrator", "contact", "info", "support", "help",
             "sales", "marketing", "business", "office", "team", "service",
@@ -33,24 +36,20 @@ class EmailIntel:
             "noreply", "no-reply", "donotreply", "mail", "email", "hr", "jobs",
         ]
 
-    def discover(self, domain: str) -> List[str]:
+    def guesses(self, domain: str) -> List[str]:
+        """Common role mailboxes — candidates to verify, not discovered addresses."""
+        return [f"{p}@{domain.strip().lower()}" for p in self.common_patterns]
+
+    def discover(self, domain: str, sources: Optional[Dict] = None) -> List[str]:
+        """Addresses actually observed in public sources."""
         domain = domain.strip().lower()
         if not domain or not is_safe_host(domain.split(":")[0]):
             return []
-        emails = set()
-        for pattern in self.common_patterns:
-            emails.add(f"{pattern}@{domain}")
-        for fn in (self._search_emails, self._extract_from_whois, self._scrape_website, self._search_github):
-            try:
-                emails.update(fn(domain))
-            except Exception:
-                pass
-        # keep only same-domain or discovered addresses mentioning domain
-        cleaned = []
-        for e in emails:
-            if self._is_valid_format(e) and (e.endswith(f"@{domain}") or domain in e.split("@")[-1]):
-                cleaned.append(e.lower())
-        return sorted(set(cleaned))
+        found = {e.lower() for v in (sources or self.find_sources(domain)).values() for e in v}
+        return sorted(
+            e for e in found
+            if self._is_valid_format(e) and e.endswith((f"@{domain}", f".{domain}"))
+        )
 
     def verify(self, emails: List[str]) -> List[Dict]:
         verified = []
@@ -85,8 +84,6 @@ class EmailIntel:
             "whois": [],
             "website": [],
             "github": [],
-            "social_media": [],
-            "data_breaches": [],
             "wayback_hints": [],
         }
         try:
@@ -111,7 +108,7 @@ class EmailIntel:
         """Pull emails from Wayback-captured pages mentioning the domain."""
         emails: List[str] = []
         try:
-            r = requests.get(
+            r = http_get(
                 "https://web.archive.org/cdx/search/cdx",
                 params={
                     "url": f"*.{domain}/*",
@@ -128,18 +125,18 @@ class EmailIntel:
                 return emails
             rows = r.json()
             pattern = re.compile(rf"\b[A-Za-z0-9._%+\-]+@{re.escape(domain)}\b", re.I)
-            for row in rows[1:15]:
+            for row in rows[1:9]:
                 url = row[0] if row else ""
                 if not url.startswith("http") or not is_safe_url(url):
                     continue
                 try:
                     # Prefer archived snapshot over live origin (reduces SSRF/redirect risk)
                     snap = f"https://web.archive.org/web/2id_/{url}"
-                    page = requests.get(snap, headers=self.headers, timeout=8, allow_redirects=False)
+                    page = http_get(snap, headers=self.headers, timeout=8, allow_redirects=False)
                     if page.status_code in (301, 302) and page.headers.get("Location"):
                         loc = page.headers["Location"]
                         if is_safe_url(loc):
-                            page = requests.get(loc, headers=self.headers, timeout=8, allow_redirects=False)
+                            page = http_get(loc, headers=self.headers, timeout=8, allow_redirects=False)
                     emails.extend(pattern.findall(page.text or ""))
                 except requests.RequestException:
                     continue
@@ -180,7 +177,7 @@ class EmailIntel:
             return emails
         for scheme in ("https", "http"):
             try:
-                r = requests.get(f"{scheme}://{domain}", headers=self.headers, timeout=10)
+                r = http_get(f"{scheme}://{domain}", headers=self.headers, timeout=10)
                 if r.status_code == 200:
                     emails.extend(re.findall(
                         r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b",
@@ -195,10 +192,10 @@ class EmailIntel:
     def _search_github(self, domain: str) -> List[str]:
         emails = []
         try:
-            r = requests.get(
+            r = http_get(
                 "https://api.github.com/search/code",
                 params={"q": f'"{domain}" in:file', "per_page": 20},
-                headers={**self.headers, "Accept": "application/vnd.github.text-match+json"},
+                headers={**self.github_headers, "Accept": "application/vnd.github.text-match+json"},
                 timeout=15,
             )
             if r.status_code != 200:
@@ -214,9 +211,9 @@ class EmailIntel:
             pass
         # also search users with domain in email (rare publicly)
         try:
-            r = requests.get(
+            r = http_get(
                 f"https://api.github.com/search/users?q={quote(domain)}+in:email",
-                headers=self.headers,
+                headers=self.github_headers,
                 timeout=10,
             )
             if r.status_code == 200:
@@ -224,7 +221,7 @@ class EmailIntel:
                     login = user.get("login")
                     if not login:
                         continue
-                    ur = requests.get(f"https://api.github.com/users/{login}", headers=self.headers, timeout=8)
+                    ur = http_get(f"https://api.github.com/users/{login}", headers=self.github_headers, timeout=8)
                     if ur.status_code == 200:
                         em = ur.json().get("email")
                         if em and domain in em:

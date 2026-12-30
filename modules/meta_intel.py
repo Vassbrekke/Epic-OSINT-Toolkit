@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import struct
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
 
 import requests
 
+from modules.http_util import SafeSession
 from modules.net_util import DEFAULT_HEADERS, is_safe_url
 
 # Common EXIF tags
@@ -36,7 +36,7 @@ class MetaIntel:
     """Extract EXIF / GPS from remote or local JPEG images."""
 
     def __init__(self):
-        self.session = requests.Session()
+        self.session = SafeSession()
         self.session.headers.update(DEFAULT_HEADERS)
 
     def analyze(self, target: str) -> Dict[str, Any]:

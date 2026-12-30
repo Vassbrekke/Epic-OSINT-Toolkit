@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
@@ -28,8 +27,8 @@ class ScreenshotIntel:
                 "error": "No Chrome/Chromium found",
                 "hint": "Install google-chrome or chromium for screenshots",
                 "pivots": [
-                    f"https://www.url2png.com/",
-                    f"https://urlscan.io/",
+                    "https://www.url2png.com/",
+                    "https://urlscan.io/",
                 ],
             }
 

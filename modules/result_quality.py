@@ -333,7 +333,7 @@ MODULE_PROVENANCE: Dict[str, Dict[str, str]] = {
         "fp_notes": "Username or org-name collisions are common. Prefer company-field or group-membership matches.",
     },
     "company_biz": {
-        "source": "OpenCorporates / SEC EDGAR",
+        "source": "GLEIF / SEC EDGAR",
         "method": "registry_name_match",
         "fp_notes": "Short company names collide. Ignore low-score substring hits; confirm CIK/jurisdiction.",
     },
@@ -363,12 +363,12 @@ MODULE_PROVENANCE: Dict[str, Dict[str, str]] = {
         "fp_notes": "WHOIS privacy and stale CT SANs are common. DNS answers depend on resolver view.",
     },
     "ip": {
-        "source": "ip-api.com / BGPView",
+        "source": "ip-api.com / RIPEstat",
         "method": "ip_geo_asn",
         "fp_notes": "Geo/ASN feeds lag and mis-attribute anycast/VPN ranges. Risk scores are heuristic.",
     },
     "asn": {
-        "source": "bgpview.io",
+        "source": "stat.ripe.net",
         "method": "asn_netblock_lookup",
         "fp_notes": "Announced prefixes change; historical WHOIS on a prefix is not current ownership.",
     },
@@ -398,7 +398,7 @@ MODULE_PROVENANCE: Dict[str, Dict[str, str]] = {
         "fp_notes": "Default CMS/favicon hashes collide across unrelated sites.",
     },
     "host_intel": {
-        "source": "Shodan / Censys",
+        "source": "Shodan InternetDB / Shodan / Censys",
         "method": "host_api_enrichment",
         "fp_notes": "Banner/index age varies. Open ports in an index may already be closed.",
     },
@@ -726,6 +726,32 @@ def _walk_findings(
             _walk_findings(item, module, scanned_at, ledger, parent_key=parent_key)
 
 
+# (module, path to a list of plain values, label, confidence, false-positive notes or None for the module's)
+_LIST_CLAIMS = (
+    ("domain", ("subdomains",), "subdomain", CONF_MEDIUM, "Certificate and passive-DNS names may no longer resolve."),
+    ("emails", ("emails",), "email", CONF_MEDIUM, "Seen in public sources; not proof the mailbox is in use."),
+    ("ports", ("open_ports",), "open port", CONF_HIGH, None),
+    ("host_intel", ("internetdb", "ports"), "open port (Shodan)", CONF_MEDIUM, None),
+    ("host_intel", ("internetdb", "vulns"), "possible CVE (Shodan)", CONF_LOW,
+     "Inferred from software versions, not tested. Backported fixes cause false positives."),
+)
+
+
+def _list_findings(blob: Dict[str, Any], scanned_at: str) -> List[Dict[str, Any]]:
+    out = []
+    for module, path, label, confidence, notes in _LIST_CLAIMS:
+        values: Any = blob.get(module)
+        for key in path:
+            values = values.get(key) if isinstance(values, dict) else None
+        meta = MODULE_PROVENANCE[module]
+        for value in values or []:
+            out.append(make_finding(
+                f"{label}: {value}", source=meta["source"], method=meta["method"], confidence=confidence,
+                fp_notes=notes or meta["fp_notes"], timestamp=scanned_at, module=module,
+            ))
+    return out
+
+
 def annotate_results(results: Dict[str, Any]) -> Dict[str, Any]:
     """Stamp provenance on nested findings and attach a top-level ledger."""
     if not isinstance(results, dict):
@@ -735,6 +761,7 @@ def annotate_results(results: Dict[str, Any]) -> Dict[str, Any]:
     ledger: List[Dict[str, Any]] = []
     blob = results.get("results")
     if isinstance(blob, dict):
+        ledger.extend(_list_findings(blob, scanned_at))
         for module, data in blob.items():
             if module in ("graph",):
                 continue
