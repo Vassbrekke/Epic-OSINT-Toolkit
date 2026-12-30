@@ -8,9 +8,8 @@ echo ""
 
 cd "$(dirname "$0")"
 
-if ! command -v python3 &> /dev/null; then
-    echo "ERROR: Python 3 is not installed"
-    echo "Please install Python 3.10 or higher"
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11, 5))' 2> /dev/null; then
+    echo "ERROR: Python 3.11.5 or higher is required"
     exit 1
 fi
 

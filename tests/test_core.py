@@ -32,7 +32,7 @@ PUBLIC, PRIVATE = "93.184.215.14", "10.0.0.5"
 
 
 def fake_dns(host, *_args, **_kw):
-    ip = host if host[0].isdigit() else PRIVATE if host.startswith("internal") else PUBLIC
+    ip = host if host.replace(".", "").isdigit() else PRIVATE if host.startswith("internal") else PUBLIC
     return [(2, 1, 6, "", (ip, 0))]
 
 

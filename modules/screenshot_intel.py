@@ -36,12 +36,12 @@ class ScreenshotIntel:
         out.mkdir(parents=True, exist_ok=True)
         host = (urlparse(url).hostname or "page").replace(".", "_")[:40]
         dest = out / f"shot_{host}.png"
+        dest.unlink(missing_ok=True)  # never report an older capture as new
 
         cmd = [
             browser,
             "--headless=new",
             "--disable-gpu",
-            "--no-sandbox",
             "--window-size=1280,720",
             f"--screenshot={dest}",
             url,

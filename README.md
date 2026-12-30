@@ -73,7 +73,7 @@ All in one toolkit with **auto target detection**, **entity correlation**, style
 - URL hunter (shorteners) + Wayback Machine CDX
 - URLTeam archive search (optional)
 - JS / page secret & API-path mining
-- Headless Chrome/Chromium screenshots (when installed)
+- Headless Chrome/Chromium screenshots (when installed; needs Chrome's sandbox, so not as root)
 - Favicon mmh3 → Shodan `http.favicon.hash` pivot
 - Search-engine **dork packs** (Google / DuckDuckGo / Bing)
 - Paste / GitHub code leak hunt
@@ -145,7 +145,7 @@ python osint_toolkit.py -t example.com --auto
 
 ## Installation
 
-**Prerequisites:** Python 3.10+, pip
+**Prerequisites:** Python 3.11.5+, pip
 
 Dependencies are **pin-locked with hashes** in `requirements.txt` (generated from `requirements.in`). Setup scripts install that lockfile with `--require-hashes` so you get the same artifacts the maintainers audited — not “latest matching the range”.
 

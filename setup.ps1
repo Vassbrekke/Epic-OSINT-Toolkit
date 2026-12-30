@@ -9,10 +9,12 @@ Write-Host ""
 Write-Host "Checking Python installation..." -ForegroundColor Yellow
 try {
     $pythonVersion = python --version 2>&1
+    python -c "import sys; sys.exit(sys.version_info < (3, 11, 5))"
+    if ($LASTEXITCODE -ne 0) { throw "Python too old" }
     Write-Host "Found: $pythonVersion" -ForegroundColor Green
 } catch {
-    Write-Host "ERROR: Python is not installed or not in PATH" -ForegroundColor Red
-    Write-Host "Please install Python 3.10 or higher from https://www.python.org/" -ForegroundColor Yellow
+    Write-Host "ERROR: Python 3.11.5 or higher is required" -ForegroundColor Red
+    Write-Host "Please install it from https://www.python.org/" -ForegroundColor Yellow
     exit 1
 }
 
@@ -45,6 +47,10 @@ Write-Host "Activating virtual environment..." -ForegroundColor Yellow
 Write-Host ""
 Write-Host "Installing hashed lockfile (requirements.txt)..." -ForegroundColor Yellow
 python -m pip install --require-hashes -r requirements.txt
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "ERROR: Dependency install failed. If venv uses an older Python, delete it and rerun." -ForegroundColor Red
+    exit 1
+}
 
 # Create reports directory
 Write-Host ""

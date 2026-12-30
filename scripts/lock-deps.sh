@@ -5,12 +5,12 @@ cd "$(dirname "$0")/.."
 
 if command -v uv >/dev/null 2>&1; then
   echo "Compiling hashed lockfile with uv..."
-  uv pip compile --generate-hashes -o requirements.txt requirements.in
+  uv pip compile "$@" --generate-hashes -o requirements.txt requirements.in
   AUDIT=(uvx pip-audit)
 else
   echo "Compiling hashed lockfile with pip-tools..."
   python3 -m pip install --quiet pip-tools
-  pip-compile --generate-hashes -o requirements.txt requirements.in
+  pip-compile "$@" --generate-hashes -o requirements.txt requirements.in
   python3 -m pip install --quiet pip-audit
   AUDIT=(pip-audit)
 fi
